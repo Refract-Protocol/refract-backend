@@ -43,6 +43,14 @@ async function bootstrap(): Promise<void> {
     );
   }
 
+  // Human-facing notices go to stderr so stdout stays clean for machine-readable output.
+  if (isSandboxMode()) {
+    // eslint-disable-next-line no-console
+    console.error(
+      '\n*** SANDBOX MODE: in-memory/mocked services, no persistence. Not a real environment. ***\n',
+    );
+  }
+
   const app: INestApplication = await NestFactory.create(AppModule);
   app.use(correlationIdMiddleware);
 
