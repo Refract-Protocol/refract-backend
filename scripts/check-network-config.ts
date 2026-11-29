@@ -35,4 +35,7 @@ async function main(): Promise<void> {
   console.log(`ok: configured for ${report.resolved!.network} only`);
 }
 
-void main();
+void main().catch((err) => {
+  console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

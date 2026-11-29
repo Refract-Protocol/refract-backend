@@ -46,6 +46,13 @@ export class DatabaseService implements OnApplicationBootstrap, OnApplicationShu
 
     const db = this.config.get("database", { infer: true });
 
+    // Sandbox mode has no Postgres: skip pool creation and the startup
+    // probe so `SANDBOX_MODE=true npm run dev` works on a fresh clone.
+    if (isSandboxMode(process.env) || !db.url) {
+      this.logger.warn("Sandbox mode — skipping Postgres pool (in-memory only)");
+      return;
+    }
+
     const poolConfig: PoolConfig = {
       connectionString: db.url,
       max: db.poolMax,
