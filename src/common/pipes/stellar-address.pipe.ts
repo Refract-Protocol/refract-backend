@@ -25,12 +25,12 @@ export class StellarAddressPipe implements PipeTransform<string, string> {
       );
     }
 
-    if (!StrKey.isValidEd25519PublicKey(value)) {
+    if (!StrKey.isValidEd25519PublicKey(trimmed)) {
       throw new BadRequestException(
         `${field} is not a valid Stellar public key (bad version byte or checksum)`,
       );
     }
 
-    return value;
+    return trimmed;
   }
 }
