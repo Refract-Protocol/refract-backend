@@ -1,30 +1,33 @@
+import { json, urlencoded } from 'express';
 import { NestFactory } from '@nestjs/core';
 import { Logger, INestApplication } from '@nestjs/common';
 import { AppModule } from './app.module';
+import { isSandboxMode } from './config/configuration';
 import { resolveProcessRole } from './runtime/process-role';
 import { installGracefulShutdown } from './runtime/graceful-shutdown';
-import { isSandboxMode } from './config/configuration';
+import { correlationIdMiddleware } from './common/correlation-id.middleware';
 
-/**
- * Sandbox mode banner. Written through the Nest logger (stderr) rather than
- * console.log so CLI scripts that emit JSON on stdout stay parseable.
- */
-export function logSandboxBanner(logger: Logger): void {
-  if (!isSandboxMode()) {
-    return;
-  }
-  logger.warn(
-    '============================================================\n' +
-      '  SANDBOX MODE ACTIVE — in-memory data, no Postgres/Redis/RPC\n' +
-      '  Local contributor onboarding only. Never use in production.\n' +
-      '============================================================',
+// Printed to stderr, never stdout, so it never mixes into the JSON a CLI
+// script emits on stdout when SANDBOX_MODE=true.
+function printSandboxBanner(): void {
+  process.stderr.write(
+    [
+      '',
+      '==============================================================',
+      '  SANDBOX_MODE=true — oracle bootstrap skips the Postgres pool',
+      '  and uses in-memory stores instead. Not for production use.',
+      '==============================================================',
+      '',
+    ].join('\n') + '\n',
   );
 }
 
 async function bootstrap(): Promise<void> {
   const logger = new Logger('Bootstrap');
 
-  logSandboxBanner(logger);
+  if (isSandboxMode()) {
+    printSandboxBanner();
+  }
 
   // API entrypoint. With PROCESS_ROLE=api this process only serves reads and
   // the WebSocket feed; the payout pipeline runs in src/worker.ts. Unset
@@ -40,7 +43,16 @@ async function bootstrap(): Promise<void> {
     );
   }
 
+  // Human-facing notices go to stderr so stdout stays clean for machine-readable output.
+  if (isSandboxMode()) {
+    // eslint-disable-next-line no-console
+    console.error(
+      '\n*** SANDBOX MODE: in-memory/mocked services, no persistence. Not a real environment. ***\n',
+    );
+  }
+
   const app: INestApplication = await NestFactory.create(AppModule);
+  app.use(correlationIdMiddleware);
 
   // Let Nest propagate shutdown signals to every provider that implements
   // onApplicationShutdown / beforeApplicationShutdown (schedulers, DB pool,

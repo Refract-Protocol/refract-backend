@@ -6,7 +6,7 @@ import { ClaimResult } from "../claim/claim-result";
 import { ClaimService } from "../claim/claim.service";
 import { PolicyController } from "../policy/policy.controller";
 import { PolicyService, StoredPolicy } from "../policy/policy.service";
-import { PageKey, decodeCursor, encodeCursor, paginateDesc } from "./pagination";
+import { PageKey, decodeCursor, encodeCursor, offsetToPageNumber, paginateDesc } from "./pagination";
 
 interface Row {
   id: string;
@@ -79,6 +79,17 @@ describe("paginateDesc", () => {
   });
 });
 
+describe("offsetToPageNumber", () => {
+  it("returns page 1 for offset 0", () => {
+    expect(offsetToPageNumber(0, 10)).toBe(1);
+  });
+
+  it("returns the correct 1-based page for a multiple-of-limit offset", () => {
+    expect(offsetToPageNumber(10, 10)).toBe(2);
+    expect(offsetToPageNumber(20, 10)).toBe(3);
+  });
+});
+
 describe("cursor encoding", () => {
   it("round-trips a key", () => {
     expect(decodeCursor(encodeCursor({ at: 1_700_000_000_000, id: "abc" }))).toEqual({
@@ -135,7 +146,18 @@ describe("paginated list endpoints", () => {
         { provide: PolicyService, useValue: { findByHolder: () => policies } },
         {
           provide: ClaimService,
-          useValue: { getHistoryForHolder: () => claims, getRecentSettlements: () => claims },
+          useValue: {
+            getHistoryForHolder: () => claims,
+            getRecentSettlements: () => claims,
+            getStats: () => ({
+              activePolicies: 3,
+              processedClaims: 12,
+              totalPayout: "12",
+              settlementConfigured: true,
+              deadLetterClaims: 1,
+              settlementRetries: 2,
+            }),
+          },
         },
       ],
     }).compile();
@@ -175,6 +197,20 @@ describe("paginated list endpoints", () => {
 
     expect(res.body.claims).toHaveLength(12);
     expect(res.body.nextCursor).toBeNull();
+  });
+
+  it("rejects an unknown query param on /recent with 400 naming it", async () => {
+    const res = await request(app.getHttpServer()).get("/api/v1/claims/recent?limt=10");
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain("limt");
+  });
+
+  it("accepts a known query param on /recent", async () => {
+    const res = await request(app.getHttpServer()).get("/api/v1/claims/recent?limit=10");
+
+    expect(res.status).toBe(200);
+    expect(res.body.claims).toHaveLength(10);
   });
 
   it.each([
