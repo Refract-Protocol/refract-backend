@@ -1,5 +1,6 @@
-import { Module, OnApplicationShutdown, OnModuleInit, Logger } from '@nestjs/common';
+import { Module, OnApplicationShutdown, OnModuleInit, Logger, MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { jsonBodyDepthLimit } from './common/request-body-limits.middleware';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -43,6 +44,7 @@ import { OperatorsModule } from './routes/operators';
 import { StakingModule } from './routes/staking';
 import { EventsModule } from './events/events.module';
 import { MetricsModule } from './metrics/metrics.module';
+import { destroyHttpJsonAgents } from './oracle/adapters/http-json';
 
 /**
  * Sandbox mode lets the full API run with zero external dependencies
@@ -121,4 +123,8 @@ export const isSandboxMode = (): boolean =>
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements OnApplicationShutdown {
+  onApplicationShutdown(): void {
+    destroyHttpJsonAgents();
+  }
+}
