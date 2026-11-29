@@ -1,8 +1,15 @@
 import { Injectable, Logger, Optional } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { CacheService } from "../cache/cache.service";
+import { AppConfig } from "../config/configuration";
 import { DbService } from "../db/db.service";
+import { OracleControlRegistry } from "../oracle/admin/oracle-control.registry";
 import { OracleTrustService } from "../oracle/oracle-trust.service";
 import { SorobanRpcService } from "../stellar/soroban-rpc.service";
+
+// Resolved at runtime: dist/health and src/health both sit two levels below package.json,
+// and the Dockerfile copies it into the image. A TS import would break rootDir: src.
+const APP_VERSION: string = require("../../package.json").version;
 
 @Injectable()
 export class HealthService {
@@ -14,15 +21,18 @@ export class HealthService {
     @Optional() private readonly dbService?: DbService,
     @Optional() private readonly database?: DbService,
     @Optional() private readonly cache?: CacheService,
+    @Optional() private readonly configService?: ConfigService<AppConfig, true>,
   ) {}
 
-  getLiveness(): { status: "ok" } {
-    return { status: "ok" };
+  getLiveness(): { status: "ok"; version: string } {
+    return { status: "ok", version: APP_VERSION };
   }
 
   async getReadiness(): Promise<{
     ready: boolean;
-    status: "ready" | "not_ready";
+    status: "ready" | "degraded" | "not_ready";
+    /** Names the active operator pause(s) when the oracle is paused; null otherwise. */
+    reason: string | null;
     checks: {
       sourcesReachable: boolean;
       quorumSatisfiable: boolean;
@@ -45,10 +55,17 @@ export class HealthService {
       quorumSatisfiable: feedReadiness?.quorumSatisfiable ?? false,
       ...infrastructure.checks,
     };
-    const ready = Object.values(checks).every(Boolean) && postgres && redis;
+    const dependenciesOk = Object.values(checks).every(Boolean) && postgres && redis;
+    const paused = this.controls?.listFeeds().filter((feed) => feed.pause?.paused) ?? [];
+    const reason =
+      paused.length > 0
+        ? `Oracle paused: ${paused.map((feed) => `${feed.definition.id} (${feed.pause?.reason ?? "no reason given"})`).join("; ")}`
+        : null;
+    const ready = dependenciesOk && reason === null;
     return {
       ready,
-      status: ready ? "ready" : "not_ready",
+      status: ready ? "ready" : dependenciesOk ? "degraded" : "not_ready",
+      reason,
       checks,
       trustMode: feedReadiness?.trustMode ?? "strict",
       feeds: feedReadiness?.feeds ?? [],
@@ -79,8 +96,10 @@ export class HealthService {
 
   async getDetail(): Promise<Record<string, unknown>> {
     const readiness = await this.getReadiness();
+    const { depth: deadLetterQueueDepth, warnings } = await this.getDeadLetterStatus();
     return {
       status: readiness.status,
+      reason: readiness.reason,
       trustMode: readiness.trustMode,
       dependencies: {
         ...readiness.checks,
@@ -88,7 +107,36 @@ export class HealthService {
         redis: this.cache ? this.cache.isConnected() : false,
       },
       feeds: readiness.feeds,
+      deadLetterQueueDepth,
+      warnings,
     };
+  }
+
+  /**
+   * Counts rows in oracle_dead_letters awaiting replay and flags a warning
+   * once the backlog exceeds the configured threshold. Returns depth -1
+   * when no DB connection is available, so a reader can distinguish
+   * "unknown" from "zero backlog" without a separate flag.
+   */
+  private async getDeadLetterStatus(): Promise<{ depth: number; warnings: string[] }> {
+    const db = this.database ?? this.dbService;
+    if (!db?.isAvailable()) return { depth: -1, warnings: [] };
+    try {
+      const { rows } = await db.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM oracle_dead_letters WHERE replayed_at IS NULL`,
+      );
+      const depth = parseInt(rows[0]?.count ?? "0", 10);
+      const threshold =
+        this.configService?.get("oracleDeadLetterWarnThreshold", { infer: true }) ?? 50;
+      const warnings =
+        depth > threshold
+          ? [`Oracle dead-letter backlog is ${depth} rows (warn threshold ${threshold}); run scripts/replay-oracle-dead-letters.ts`]
+          : [];
+      return { depth, warnings };
+    } catch (error) {
+      this.logger.warn(`Dead-letter depth probe failed: ${errorMessage(error)}`);
+      return { depth: -1, warnings: [] };
+    }
   }
 
   private async checkRpc(): Promise<boolean> {
