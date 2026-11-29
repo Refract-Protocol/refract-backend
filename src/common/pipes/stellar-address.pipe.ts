@@ -15,23 +15,26 @@ import { normalizeStrKey } from '../validators/stellar-address.validator';
  */
 @Injectable()
 export class StellarAddressPipe implements PipeTransform<string, string> {
-  transform(value: string, _metadata: ArgumentMetadata): string {
-    if (typeof value !== 'string') {
-      throw new BadRequestException('address must be a string');
-    }
+  transform(value: string, metadata: ArgumentMetadata): string {
+    // The parameter's own name, so a route with more than one address says
+    // WHICH one was rejected. A form showing the message next to the wrong
+    // field, or reading "address is invalid" aloud when the page has three,
+    // leaves the user to guess. `data` is undefined only for a bare
+    // `@Param()`, where "address" remains the honest description.
+    const field = metadata.data ?? 'address';
 
-    const address = normalizeStrKey(value);
-
-    if (address.length !== 56) {
-      throw new BadRequestException('address must be exactly 56 characters long');
-    }
-
-    if (!StrKey.isValidEd25519PublicKey(address)) {
+    if (typeof value !== 'string' || value.length !== 56) {
       throw new BadRequestException(
-        'address is not a valid Stellar public key (bad version byte or checksum)',
+        `${field} must be exactly 56 characters long (a Stellar public key, starting with G)`,
       );
     }
 
-    return address;
+    if (!StrKey.isValidEd25519PublicKey(trimmed)) {
+      throw new BadRequestException(
+        `${field} is not a valid Stellar public key (bad version byte or checksum)`,
+      );
+    }
+
+    return trimmed;
   }
 }
