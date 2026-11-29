@@ -7,6 +7,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from "@nestjs/common";
+import { CacheService } from "../cache/cache.service";
 import { DatabaseService } from "../db/database.service";
 import {
   CreateFeedInput,
@@ -29,6 +30,17 @@ const DEFAULT_RELOAD_INTERVAL_MS = 15_000;
 const UNIQUE_VIOLATION = "23505";
 
 /**
+ * Cache key + TTL for the active feed list.
+ *
+ * TTL is 15 s (one reload interval), so a stale entry can never outlive a feed
+ * change by more than one oracle tick. Write paths (create/update/disable) and
+ * startup invalidate the key immediately, so in practice the TTL only bounds
+ * staleness for changes made by another instance.
+ */
+export const ACTIVE_FEEDS_CACHE_KEY = "feeds:active";
+export const ACTIVE_FEEDS_TTL_SECONDS = 15;
+
+/**
  * Source of truth for oracle feed definitions is the append-only
  * `oracle_feed_definitions` table. This service writes new versions, serves
  * admin reads from the database, and keeps an in-process copy of the latest
@@ -45,9 +57,13 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
   private cache = new Map<string, FeedDefinitionRecord>();
   private reloadTimer?: NodeJS.Timeout;
 
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly cacheService: CacheService,
+  ) {}
 
   async onModuleInit(): Promise<void> {
+    await this.invalidateActiveCache();
     await this.safeRefresh();
     this.reloadTimer = setInterval(() => void this.safeRefresh(), this.reloadIntervalMs);
     this.reloadTimer.unref();
@@ -66,17 +82,32 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
     return this.cache.get(feedKey);
   }
 
+  /**
+   * Served from the in-process cache (same one the monitor reads), not a
+   * fresh query — the set of feeds changes rarely, and every write already
+   * calls `safeRefresh()` before returning, so the cache is never more than
+   * one `FEED_DEFINITIONS_RELOAD_MS` interval behind this instance's own writes.
+   */
   async listLatest(): Promise<FeedDefinitionRecord[]> {
-    const result = await this.db.query<FeedRow>(
-      `SELECT DISTINCT ON (feed_key) feed_key, version, definition, previous_definition,
-              change_type, changed_by, changed_at
-         FROM oracle_feed_definitions
-        ORDER BY feed_key, version DESC`,
-    );
-    return result.rows.map(toRecord);
+    return [...this.cache.values()];
   }
 
+  /** Cached read for callers that don't need the authoritative row — see `fetchLatestFromDb` for that. */
   async getLatest(feedKey: string): Promise<FeedDefinitionRecord> {
+    const record = this.cache.get(feedKey);
+    if (!record) {
+      throw new NotFoundException({ code: "FEED_NOT_FOUND", error: `Feed ${feedKey} does not exist.` });
+    }
+    return record;
+  }
+
+  /**
+   * Always hits the database. `update()`'s optimistic-concurrency check
+   * compares against `expectedVersion`, so it must never read a cached
+   * (possibly stale-by-up-to-one-interval) version — a false match there
+   * would silently defeat the conflict check.
+   */
+  private async fetchLatestFromDb(feedKey: string): Promise<FeedDefinitionRecord> {
     const result = await this.db.query<FeedRow>(
       `SELECT feed_key, version, definition, previous_definition, change_type, changed_by, changed_at
          FROM oracle_feed_definitions
@@ -109,13 +140,14 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
   async create(input: CreateFeedInput, actor: string): Promise<FeedDefinitionRecord> {
     const { feedKey, ...definition } = input;
     const record = await this.insertVersion(feedKey, 1, definition, null, "create", actor);
+    await this.invalidateActiveCache();
     await this.safeRefresh();
     return record;
   }
 
   async update(feedKey: string, input: UpdateFeedInput, actor: string): Promise<FeedDefinitionRecord> {
     const { expectedVersion, ...changes } = input;
-    const current = await this.getLatest(feedKey);
+    const current = await this.fetchLatestFromDb(feedKey);
     if (current.version !== expectedVersion) {
       throw new ConflictException({
         code: "FEED_VERSION_CONFLICT",
@@ -143,6 +175,7 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
       "update",
       actor,
     );
+    await this.invalidateActiveCache();
     await this.safeRefresh();
     return record;
   }

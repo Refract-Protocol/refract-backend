@@ -1,6 +1,8 @@
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { Counter, Gauge, Histogram, Registry } from "@prometheus-io/client";
 import { NextFunction, Request, RequestHandler, Response } from "express";
+import type { Pool } from "pg";
+import { PG_POOL } from "../db/db.module";
 import type { RelayerMetricsSink } from "../stellar/relayer-monitor/relayer-balance-monitor.service";
 import { BalanceAssessment, FeeSpendSummary, tierRank } from "../stellar/relayer-monitor/relayer-balance.policy";
 
@@ -32,7 +34,10 @@ type OracleOutcome = Outcome | "mocked";
 
 @Injectable()
 export class MetricsService implements RelayerMetricsSink {
+  private readonly logger = new Logger(MetricsService.name);
   private readonly registry = new Registry();
+
+  constructor(@Optional() @Inject(PG_POOL) private readonly pool?: Pool) {}
   private readonly httpRequests = new Counter<"method" | "route" | "status_code">({
     name: "refract_http_requests_total",
     help: METRIC_HELP.refract_http_requests_total,
@@ -100,9 +105,22 @@ export class MetricsService implements RelayerMetricsSink {
     registers: [this.registry],
   });
 
+  private readonly alertWebhookFailures = new Counter<"alert">({
+    name: "refract_alert_webhook_failures_total",
+    help: "Alert webhook deliveries that failed (network error or non-2xx), labeled by alert title.",
+    labelNames: ["alert"],
+    registers: [this.registry],
+  });
+
   private readonly openDisputes = new Gauge({
     name: "refract_claim_disputes_open",
     help: METRIC_HELP.refract_claim_disputes_open,
+    registers: [this.registry],
+  });
+
+  private readonly oracleDeadLetterDepth = new Gauge({
+    name: "refract_oracle_dead_letter_queue_depth",
+    help: "Oracle readings in the dead-letter queue awaiting replay (see oracle_dead_letters).",
     registers: [this.registry],
   });
 
@@ -190,6 +208,10 @@ export class MetricsService implements RelayerMetricsSink {
     this.oracleDeadlineOverrun.labels(labels).observe(Math.max(0, overrunSeconds));
   }
 
+  recordAlertWebhookFailure(alert: string): void {
+    this.alertWebhookFailures.labels({ alert }).inc();
+  }
+
   recordOpenDisputes(count: number): void {
     this.openDisputes.set(count);
   }
@@ -223,8 +245,28 @@ export class MetricsService implements RelayerMetricsSink {
     }
   }
 
-  metrics(): Promise<string> {
+  async metrics(): Promise<string> {
+    await this.refreshDeadLetterDepth();
     return this.registry.metrics();
+  }
+
+  /**
+   * Re-queries the dead-letter backlog on every scrape so the gauge never
+   * goes stale between polls. Swallows DB errors: a scrape must still
+   * succeed with the gauge's last-known value when Postgres is briefly down.
+   */
+  private async refreshDeadLetterDepth(): Promise<void> {
+    if (!this.pool) return;
+    try {
+      const { rows } = await this.pool.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM oracle_dead_letters WHERE replayed_at IS NULL`
+      );
+      this.oracleDeadLetterDepth.set(parseInt(rows[0]?.count ?? "0", 10));
+    } catch (error) {
+      this.logger.warn(
+        `Failed to refresh oracle dead-letter depth gauge: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   }
 
   get contentType(): string {
