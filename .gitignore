@@ -3,6 +3,7 @@ node_modules/
 
 # Build output
 dist/
+build/
 *.tsbuildinfo
 
 # Env & secrets
@@ -21,8 +22,28 @@ npm-debug.log*
 # Coverage
 coverage/
 
+# Test snapshots
+**/__snapshots__/
+
 # Editor / OS
 .DS_Store
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Test snapshots
+**/__snapshots__/
+*.snap
+
+# Jest cache
+.jest-cache/
+jest_cache/
+
+# Temporary files
+*.tmp
+*.temp
+tmp/
+temp/
+
+# OS metadata
+Thumbs.db
