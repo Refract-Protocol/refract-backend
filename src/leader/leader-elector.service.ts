@@ -9,6 +9,8 @@ const LEASE_KEY = 'refract:oracle:leader';
 const FENCING_EPOCH_KEY = 'refract:oracle:leader:epoch';
 const DEFAULT_LEASE_TTL_MS = 15_000;
 const DEFAULT_LEASE_RENEW_MS = 5_000;
+/** Upper bound on the exponential backoff between polls (ms). */
+const MAX_BACKOFF_MS = 60_000;
 
 /** Extend the lease only if this instance still owns it. */
 const RENEW_SCRIPT = `
@@ -49,9 +51,11 @@ export class LeaderElector implements OnModuleInit, OnApplicationShutdown {
   private readonly enabled: boolean;
   private readonly leaseTtlMs: number;
   private readonly renewMs: number;
+  private readonly baseIntervalMs: number;
   private readonly client: Redis | null;
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
+  private backoffMs: number;
   private fencingToken: number | null = null;
   private leaseDeadline = 0;
 
@@ -154,7 +158,9 @@ export class LeaderElector implements OnModuleInit, OnApplicationShutdown {
     this.fencingToken = await this.redis().incr(FENCING_EPOCH_KEY);
     this.leaseDeadline = startedAt + this.leaseTtlMs;
     this.metrics.setOracleLeader(true);
-    this.logger.log(`Acquired oracle leadership (fencing token ${this.fencingToken})`);
+    this.logger.log(
+      `Acquired oracle leadership (fencing token ${this.fencingToken}, instance=${this.instanceId})`,
+    );
   }
 
   private async renew(): Promise<void> {
@@ -173,7 +179,9 @@ export class LeaderElector implements OnModuleInit, OnApplicationShutdown {
     }
     try {
       await this.client.eval(RELEASE_SCRIPT, 1, LEASE_KEY, this.instanceId);
-      this.logger.log(`Released oracle leadership on shutdown${signal ? ` (signal: ${signal})` : ''}`);
+      this.logger.log(
+        `Released oracle leadership on shutdown${signal ? ` (signal: ${signal})` : ''} (instance=${this.instanceId})`,
+      );
     } catch (error) {
       this.logger.error(`Failed to release oracle lease: ${(error as Error).message}`);
     } finally {
@@ -195,7 +203,9 @@ export class LeaderElector implements OnModuleInit, OnApplicationShutdown {
     this.fencingToken = null;
     this.leaseDeadline = 0;
     this.metrics.setOracleLeader(false);
-    this.logger.warn(`Stepped down from oracle leadership: ${reason}. Publishing is suspended.`);
+    this.logger.warn(
+      `Lost oracle leadership: ${reason}. Publishing is suspended (instance=${this.instanceId}).`,
+    );
   }
 
   private redis(): Redis {

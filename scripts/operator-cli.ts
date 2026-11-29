@@ -8,6 +8,7 @@
  */
 import { Pool } from "pg";
 import { MutationAction, OperatorControls } from "../src/oracle/operator-controls";
+import { CliUsageError, EXIT_REMOTE_ERROR, EXIT_USAGE_ERROR } from "../src/common/cli-exit-codes";
 
 const USAGE = `Usage: operator-cli <command> [args] [flags]
 
@@ -23,12 +24,7 @@ Mutating (require --reason; operator from --operator or OPERATOR_ID):
   quarantine <source>           Quarantine a source     (requires --yes)
   unquarantine <source>         Release a source
 
-Flags: --reason <text>  --operator <id>  --dry-run  --yes  --limit <n>  --help
-
-Exit codes:
-  0  Success, including --help and --dry-run previews
-  1  Any failure: bad flags or arguments, missing DATABASE_URL, unknown
-     command, missing --yes on a destructive command, or a database error`;
+Flags: --reason <text>  --operator <id>  --dry-run  --yes  --limit <n>  --json  --help`;
 
 const MUTATIONS: Record<string, { action: MutationAction; destructive: boolean }> = {
   pause: { action: "pause_feed", destructive: true },
@@ -44,7 +40,7 @@ export interface ParsedArgs {
 }
 
 const VALUE_FLAGS = new Set(["reason", "operator", "limit"]);
-const BOOL_FLAGS = new Set(["dry-run", "yes", "help"]);
+const BOOL_FLAGS = new Set(["dry-run", "yes", "help", "json"]);
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const flags: Record<string, string | boolean> = {};
@@ -60,10 +56,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags[name] = true;
     } else if (VALUE_FLAGS.has(name)) {
       const v = argv[++i];
-      if (v === undefined || v.startsWith("--")) throw new Error(`--${name} requires a value`);
+      if (v === undefined || v.startsWith("--")) throw new CliUsageError(`--${name} requires a value`);
       flags[name] = v;
     } else {
-      throw new Error(`unknown flag --${name}`);
+      throw new CliUsageError(`unknown flag --${name}`);
     }
   }
   const [command = "", ...positional] = rest;
@@ -73,7 +69,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 function limitOf(flags: ParsedArgs["flags"]): number {
   if (flags.limit === undefined) return 20;
   const n = Number(flags.limit);
-  if (!Number.isInteger(n) || n < 1 || n > 500) throw new Error("--limit must be an integer between 1 and 500");
+  if (!Number.isInteger(n) || n < 1 || n > 500) throw new CliUsageError("--limit must be an integer between 1 and 500");
   return n;
 }
 
@@ -84,51 +80,73 @@ async function main(): Promise<void> {
     return;
   }
   const url = process.env.DATABASE_URL?.trim();
-  if (!url) throw new Error("DATABASE_URL is not set");
+  if (!url) throw new CliUsageError("DATABASE_URL is not set");
   const pool = new Pool({ connectionString: url });
   const ops = new OperatorControls(pool);
 
+  const asJson = flags.json === true;
+
   try {
     if (command === "feeds") {
-      console.table(
-        (await ops.listFeeds()).map((f) => ({
-          feed: f.coverageType,
-          health: f.health,
-          paused: f.paused,
-          lastReading: f.lastReadingAt?.toISOString() ?? "-",
-          lastSource: f.lastSource ?? "-",
-          "readings/1h": f.readings1h,
-          pauseReason: f.pauseReason ?? "",
-        }))
-      );
+      const feeds = await ops.listFeeds();
+      if (asJson) {
+        console.log(JSON.stringify(feeds, null, 2));
+      } else {
+        console.table(
+          feeds.map((f) => ({
+            feed: f.coverageType,
+            health: f.health,
+            paused: f.paused,
+            lastReading: f.lastReadingAt?.toISOString() ?? "-",
+            lastSource: f.lastSource ?? "-",
+            "readings/1h": f.readings1h,
+            pauseReason: f.pauseReason ?? "",
+          }))
+        );
+      }
     } else if (command === "readings") {
       if (!positional[0]) throw new Error("readings requires <feed>");
-      for (const [source, rows] of await ops.recentReadings(positional[0], limitOf(flags))) {
-        console.log(`\n${source}${rows[0].quarantined ? "  [QUARANTINED]" : ""}`);
-        for (const r of rows) {
-          console.log(`  ${new Date(r.recorded_at).toISOString()}  value=${r.value}  severity=${r.severity}`);
+      const grouped = await ops.recentReadings(positional[0], limitOf(flags));
+      if (asJson) {
+        console.log(JSON.stringify(Object.fromEntries(grouped), null, 2));
+      } else {
+        for (const [source, rows] of grouped) {
+          console.log(`\n${source}${rows[0].quarantined ? "  [QUARANTINED]" : ""}`);
+          for (const r of rows) {
+            console.log(`  ${new Date(r.recorded_at).toISOString()}  value=${r.value}  severity=${r.severity}`);
+          }
         }
       }
     } else if (command === "decisions") {
-      console.table(
-        (await ops.recentDecisions(limitOf(flags))).map((d) => ({
-          claim: d.id,
-          feed: d.coverage_type,
-          triggerValue: d.trigger_value,
-          source: d.trigger_source,
-          processedAt: new Date(d.processed_at).toISOString(),
-          evidence: d.evidence ?? "-",
-        }))
-      );
+      const decisions = await ops.recentDecisions(limitOf(flags));
+      if (asJson) {
+        console.log(JSON.stringify(decisions, null, 2));
+      } else {
+        console.table(
+          decisions.map((d) => ({
+            claim: d.id,
+            feed: d.coverage_type,
+            triggerValue: d.trigger_value,
+            source: d.trigger_source,
+            processedAt: new Date(d.processed_at).toISOString(),
+            evidence: d.evidence ?? "-",
+          }))
+        );
+      }
     } else if (command === "audit") {
-      console.table(await ops.recentAudit(limitOf(flags)));
+      const audit = await ops.recentAudit(limitOf(flags));
+      if (asJson) {
+        console.log(JSON.stringify(audit, null, 2));
+      } else {
+        console.table(audit);
+      }
     } else if (MUTATIONS[command]) {
       const { action, destructive } = MUTATIONS[command];
       const target = positional[0];
-      if (!target) throw new Error(`${command} requires a target`);
+      if (!target) throw new CliUsageError(`${command} requires a target`);
       const dryRun = flags["dry-run"] === true;
       if (destructive && !dryRun && flags.yes !== true) {
-        throw new Error(`${command} is high-impact: re-run with --yes to confirm, or --dry-run to preview`);
+        throw new CliUsageError(`${command} is high-impact: re-run with --yes to confirm, or --dry-run to preview`);
       }
       const res = await ops.mutate({
         action,
@@ -137,12 +155,16 @@ async function main(): Promise<void> {
         reason: String(flags.reason ?? ""),
         dryRun,
       });
-      console.log(`${res.dryRun ? "[dry-run] would apply" : "applied"} ${res.action} on ${res.target}`);
-      console.log(`  changed: ${res.changed}`);
-      console.log(`  before:  ${JSON.stringify(res.before)}`);
-      console.log(`  after:   ${JSON.stringify(res.after)}`);
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(`${res.dryRun ? "[dry-run] would apply" : "applied"} ${res.action} on ${res.target}`);
+        console.log(`  changed: ${res.changed}`);
+        console.log(`  before:  ${JSON.stringify(res.before)}`);
+        console.log(`  after:   ${JSON.stringify(res.after)}`);
+      }
     } else {
-      throw new Error(`unknown command "${command}"\n\n${USAGE}`);
+      throw new CliUsageError(`unknown command "${command}"\n\n${USAGE}`);
     }
   } finally {
     await pool.end();
@@ -151,7 +173,12 @@ async function main(): Promise<void> {
 
 if (require.main === module) {
   main().catch((err) => {
+    if (err instanceof CliUsageError) {
+      console.error(`usage error: ${err.message}`);
+      process.exit(EXIT_USAGE_ERROR);
+      return;
+    }
     console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(1);
+    process.exit(EXIT_REMOTE_ERROR);
   });
 }
