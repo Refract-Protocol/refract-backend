@@ -13,6 +13,14 @@ export class ClaimStatsResponseDto {
   @ApiProperty({ description: "Sum of all claim payouts in base units (1 USDC = 10^7), as a decimal string." })
   @Expose()
   totalPayout!: string;
+
+  @ApiProperty({ description: "Number of claims parked in the dead-letter queue", example: 0 })
+  @Expose()
+  deadLetterClaims!: number;
+
+  @ApiProperty({ description: "Total number of settlement retries", example: 3 })
+  @Expose()
+  settlementRetries!: number;
 }
 
 export class ClaimStatsOpsResponseDto extends ClaimStatsResponseDto {
