@@ -30,12 +30,23 @@ class TriggerRuleDto {
   @IsNumber() threshold!: number;
 }
 
+export class SetConsensusWindowDto {
+  @IsString() @IsNotEmpty() @MaxLength(80) feedId!: string;
+  // A zero or negative window never accumulates enough readings to close,
+  // stalling the feed silently (#579) — reject it at the boundary instead.
+  @IsInt() @Min(1) windowDurationMs!: number;
+}
+
 export class SetQuorumPolicyDto {
   @IsString() @IsNotEmpty() @MaxLength(80) feedId!: string;
   @IsInt() @Min(1) minSources!: number;
   @IsOptional() @IsInt() @Min(1) expectedSources?: number;
   @IsNumber() @Min(0) minTotalWeight!: number;
-  @IsInt() @Min(1) maxReadingAgeMs!: number;
+  /**
+   * Maximum age (ms) of a reading for it to count toward quorum.
+   * Defaults to 300000 (5 minutes) when omitted.
+   */
+  @IsOptional() @IsInt() @Min(1) maxReadingAgeMs?: number;
   @ValidateNested() @Type(() => TriggerRuleDto) trigger!: TriggerRuleDto;
 }
 
