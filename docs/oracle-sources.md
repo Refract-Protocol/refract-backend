@@ -19,6 +19,31 @@ Horizon supplies on-chain context for `MarketCrash` readings (latest closed
 ledger sequence) rather than a price signal. It is deliberately not counted as
 a second price source.
 
+Note: `src/oracle/adapters/` is a separate, metric-keyed pipeline
+(`OracleSourceRegistry`, with `coingecko`, `defillama` and `horizon` adapters).
+It is not constructed by the production startup path, and `horizon` appears only
+there. Feed config validation (`KNOWN_ADAPTERS` in
+`src/oracle/config/oracle-feed-config.ts`) accepts that adapter set, so the two
+lists do not match yet.
+
+## Metrics
+
+Metric ids and their rules are defined in `src/oracle/adapters/metric-specs.ts`.
+Values are rounded to `decimals` and rejected when outside `[min, max]` or older
+than `maxAgeMs`.
+
+| Metric id | Unit | Decimals | Min | Max | Max age | Provided by (`src/oracle/adapters/`) |
+|-----------|------|----------|-----|-----|---------|--------------------------------------|
+| `usdc.usd.price` | usd | 6 | 0 | 2 | 10 min | `coingecko` |
+| `xlm.usd.change_24h_pct` | percent | 4 | -100 | 1000 | 10 min | `coingecko` |
+| `protocol.tvl.change_24h_pct` | percent | 4 | -100 | 1000 | 6 h | `defillama` |
+| `stellar.ledger.latest` | ledger | 0 | 1 | `Number.MAX_SAFE_INTEGER` | 2 min | `horizon` |
+
+The price and TVL feeds in `createSourceRegistry` are keyed by feed kind
+(`price`, `tvl`), not by these metric ids.
+
+Example config: [`docs/oracle-feeds.example.json`](./oracle-feeds.example.json).
+
 ## Canonical values
 
 Every adapter returns values in the unit specified by `METRIC_SPECS`
