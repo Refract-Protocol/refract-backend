@@ -98,10 +98,10 @@ export function validateOracleConfig(
   const seenFeedIds = new Set<string>();
   feeds.forEach((feed, index) => {
     const label = feed.id || `feeds[${index}]`;
-    if (seenFeedIds.has(feed.id)) {
+    if (feed.id && seenFeedIds.has(feed.id)) {
       add("error", "DUPLICATE_FEED_ID", label, `Feed id "${feed.id}" is defined more than once`);
     }
-    seenFeedIds.add(feed.id);
+    if (feed.id) seenFeedIds.add(feed.id);
 
     if (!coverageTypes.has(feed.coverageType)) {
       add(
@@ -330,7 +330,7 @@ export function formatReport(report: OracleConfigReport, origin: string): string
     `Oracle feed config (${origin}): ${report.feedCount} feed(s), ${report.errors.length} error(s), ${report.warnings.length} warning(s)`,
   ];
   for (const issue of [...report.errors, ...report.warnings]) {
-    lines.push(`  ${issue.severity.toUpperCase()} ${issue.code} [${issue.feed}] ${issue.message}`);
+    lines.push(`  ${issue.severity}: ${issue.code} [${issue.feed}] ${issue.message}`);
   }
   return lines.join("\n");
 }

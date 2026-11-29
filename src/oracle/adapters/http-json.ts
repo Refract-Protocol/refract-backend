@@ -1,4 +1,6 @@
 import { createHash } from "crypto";
+import { Agent as HttpAgent } from "http";
+import { Agent as HttpsAgent } from "https";
 import axios, { AxiosInstance } from "axios";
 import { Agent as HttpAgent } from "http";
 import { Agent as HttpsAgent } from "https";
@@ -6,48 +8,57 @@ import { ObservationEvidence } from "./source-adapter";
 
 const EXCERPT_CHARS = 512;
 
-/**
- * Process-wide keep-alive agents so consecutive oracle fetches reuse the same
- * socket instead of paying a TLS handshake per request. Created lazily on first
- * use and closed by `closeHttpAgents()` on shutdown.
- */
-let httpAgent: HttpAgent | undefined;
-let httpsAgent: HttpsAgent | undefined;
+// Created once per process so provider requests reuse TCP connections
+// instead of each call negotiating a fresh socket. Destroyed on shutdown
+// via destroyHttpJsonAgents().
+const httpAgent = new HttpAgent({ keepAlive: true });
+const httpsAgent = new HttpsAgent({ keepAlive: true });
 
-function getHttpAgent(): HttpAgent {
-  if (!httpAgent) {
-    httpAgent = new HttpAgent({ keepAlive: true });
-  }
-  return httpAgent;
-}
+const sharedHttpClient: AxiosInstance = axios.create({ httpAgent, httpsAgent });
 
-function getHttpsAgent(): HttpsAgent {
-  if (!httpsAgent) {
-    httpsAgent = new HttpsAgent({ keepAlive: true });
-  }
-  return httpsAgent;
-}
-
-/** Shared axios client bound to the keep-alive agents. */
-const sharedHttp: AxiosInstance = axios.create({
-  httpAgent: getHttpAgent(),
-  httpsAgent: getHttpsAgent(),
-});
-
-/**
- * Close the shared keep-alive agents. Safe to call more than once; a later
- * request recreates them.
- */
-export function closeHttpAgents(): void {
-  httpAgent?.destroy();
-  httpsAgent?.destroy();
-  httpAgent = undefined;
-  httpsAgent = undefined;
+/** Closes the pooled keep-alive sockets on process shutdown. */
+export function destroyHttpJsonAgents(): void {
+  httpAgent.destroy();
+  httpsAgent.destroy();
 }
 
 export interface JsonResponse<T> {
   data: T;
   evidence: ObservationEvidence;
+}
+
+/** Failure kinds the source registry can distinguish for retry decisions. */
+export type HttpJsonErrorKind = "http" | "timeout" | "network";
+
+/**
+ * Thrown when an upstream call fails. `kind` separates HTTP status failures
+ * (non-2xx) from transport failures (timeout / network) so retry logic can
+ * treat them differently.
+ */
+export class HttpJsonError extends Error {
+  constructor(
+    readonly kind: HttpJsonErrorKind,
+    message: string,
+    readonly status?: number,
+    readonly bodyExcerpt?: string,
+    readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = "HttpJsonError";
+  }
+
+  get retryable(): boolean {
+    return this.kind === "timeout" || this.kind === "network" || (this.status ?? 0) >= 500;
+  }
+}
+
+function classifyTransportError(err: unknown): HttpJsonError {
+  const code = isAxiosError(err) ? err.code : undefined;
+  const message = err instanceof Error ? err.message : String(err);
+  if (code === "ECONNABORTED" || code === "ETIMEDOUT") {
+    return new HttpJsonError("timeout", `request timed out: ${message}`, undefined, undefined, err);
+  }
+  return new HttpJsonError("network", `request failed: ${message}`, undefined, undefined, err);
 }
 
 /**
@@ -58,16 +69,28 @@ export async function getJsonWithEvidence<T>(
   url: string,
   params: Record<string, string | number | boolean> | undefined,
   timeoutMs: number,
-  http: AxiosInstance = sharedHttp,
+  http: AxiosInstance = sharedHttpClient,
 ): Promise<JsonResponse<T>> {
-  const res = await http.get<string>(url, {
-    params,
-    timeout: timeoutMs,
-    responseType: "text",
-    transformResponse: (body: unknown) => body,
-    validateStatus: (status) => status >= 200 && status < 300,
-  });
+  const res = await http
+    .get<string>(url, {
+      params,
+      timeout: timeoutMs,
+      responseType: "text",
+      transformResponse: (body: unknown) => body,
+      validateStatus: () => true,
+    })
+    .catch((err: unknown) => {
+      throw classifyTransportError(err);
+    });
   const body = typeof res.data === "string" ? res.data : JSON.stringify(res.data);
+  if (res.status < 200 || res.status >= 300) {
+    throw new HttpJsonError(
+      "http",
+      `upstream responded ${res.status}: ${body.slice(0, EXCERPT_CHARS)}`,
+      res.status,
+      body.slice(0, EXCERPT_CHARS),
+    );
+  }
   const fullUrl = http.getUri({ url, params });
   const evidence: ObservationEvidence = {
     url: fullUrl,

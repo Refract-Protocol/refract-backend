@@ -12,24 +12,35 @@ export interface ClaimSettlementRecord {
   lastError?: string;
 }
 
-export type SettlementErrorClass = "transient" | "permanent" | "indeterminate";
-
-export interface SettlementAttemptInput {
+export interface SettlementAttemptUpsert {
   policyId: string;
   holder: string;
-  error?: string;
-  errorClass?: SettlementErrorClass;
+  attemptCount: number;
+  lastError?: string;
+  lastErrorClass?: "transient" | "permanent" | "indeterminate";
   pendingTxHash?: string;
-  attemptedAt?: Date;
-}
-
-export interface SettlementAttemptResult {
-  policyId: string;
-  recorded: boolean;
-  error?: string;
+  errorHistory: unknown[];
 }
 
 const UNIQUE_VIOLATION = "23505";
+
+/**
+ * Raised when a settlement read fails at the database layer. Distinct from a
+ * null return, which means the row genuinely does not exist.
+ */
+export class ClaimSettlementReadError extends Error {
+  readonly code = "CLAIM_SETTLEMENT_READ_FAILED";
+
+  constructor(readonly decisionId: string, readonly cause?: unknown) {
+    super(
+      `Failed to read claim settlement for decision ${decisionId}: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    );
+    this.name = "ClaimSettlementReadError";
+    Object.setPrototypeOf(this, ClaimSettlementReadError.prototype);
+  }
+}
 
 /**
  * Durable settlement state machine keyed by consensus decision id
@@ -75,14 +86,63 @@ export class ClaimSettlementRepository {
     }
   }
 
-  async findByDecisionId(decisionId: string): Promise<ClaimSettlementRecord | null> {
-    const result = await this.db.query<ClaimSettlementRecord>(
-      `SELECT decision_id AS "decisionId", policy_id AS "policyId", amount::text AS amount,
-              status, tx_hash AS "txHash", last_error AS "lastError"
-       FROM claim_settlements WHERE decision_id = $1`,
-      [decisionId]
+  /**
+   * Persists attempt-count/error-history updates for several policies in one
+   * round trip instead of one UPSERT per policy. The attempt-counter-cap
+   * decision (how many attempts a policy gets) is made by the caller before
+   * this is invoked; this only writes whatever rows it is given.
+   */
+  async recordAttemptsBatch(attempts: SettlementAttemptUpsert[]): Promise<void> {
+    if (attempts.length === 0) return;
+
+    const columns = ["policy_id", "holder", "attempt_count", "last_error", "last_error_class", "pending_tx_hash", "error_history"];
+    const values: unknown[] = [];
+    const rows = attempts.map((attempt, i) => {
+      const base = i * columns.length;
+      values.push(
+        attempt.policyId,
+        attempt.holder,
+        attempt.attemptCount,
+        attempt.lastError ?? null,
+        attempt.lastErrorClass ?? null,
+        attempt.pendingTxHash ?? null,
+        JSON.stringify(attempt.errorHistory)
+      );
+      return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}::jsonb)`;
+    });
+
+    await this.db.query(
+      `INSERT INTO settlement_attempts (policy_id, holder, attempt_count, last_error, last_error_class, pending_tx_hash, error_history)
+       VALUES ${rows.join(", ")}
+       ON CONFLICT (policy_id) DO UPDATE SET
+         attempt_count = EXCLUDED.attempt_count,
+         last_attempt_at = now(),
+         last_error = EXCLUDED.last_error,
+         last_error_class = EXCLUDED.last_error_class,
+         pending_tx_hash = EXCLUDED.pending_tx_hash,
+         error_history = EXCLUDED.error_history,
+         updated_at = now()`,
+      values
     );
-    return result.rows[0] ?? null;
+  }
+
+  async findByDecisionId(decisionId: string): Promise<ClaimSettlementRecord | null> {
+    try {
+      const result = await this.db.query<ClaimSettlementRecord>(
+        `SELECT decision_id AS "decisionId", policy_id AS "policyId", amount::text AS amount,
+                status, tx_hash AS "txHash", last_error AS "lastError"
+         FROM claim_settlements WHERE decision_id = $1`,
+        [decisionId]
+      );
+      return result.rows[0] ?? null;
+    } catch (err) {
+      this.logger.error(
+        `Failed to read claim_settlements for decision ${decisionId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      throw new ClaimSettlementReadError(decisionId, err);
+    }
   }
 
   /** Records the transaction hash before broadcast, so a crash can be reconciled. */

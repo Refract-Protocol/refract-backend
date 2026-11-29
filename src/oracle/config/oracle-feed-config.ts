@@ -3,6 +3,12 @@ import { z } from "zod";
 import { CoverageTypeName } from "../../common/coverage-type.map";
 
 /**
+ * Schema and loader for the oracle feed / quorum config.
+ *
+ * See `docs/oracle-feeds.example.json` for a complete example config.
+ */
+
+/**
  * How a feed combines its sources into one reading.
  *
  *  - `single_source`   — one source is trusted outright. Only acceptable off
@@ -64,6 +70,33 @@ const feedSchema = z
   })
   .strict();
 
+const KNOWN_TOP_LEVEL_KEYS = ["version", "defaults", "feeds"] as const;
+
+/**
+ * Rejects unknown top-level keys with a message naming the offending key and,
+ * when the document is a feed list, the feed id it was found on.
+ */
+function checkTopLevelKeys(raw: unknown, ctx: z.RefinementCtx): void {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return;
+  const feeds = (raw as { feeds?: unknown }).feeds;
+  const feedIds = Array.isArray(feeds)
+    ? feeds.map((feed, index) =>
+        typeof feed === "object" && feed !== null && typeof (feed as { id?: unknown }).id === "string"
+          ? (feed as { id: string }).id
+          : `feeds[${index}]`
+      )
+    : [];
+  for (const key of Object.keys(raw)) {
+    if ((KNOWN_TOP_LEVEL_KEYS as readonly string[]).includes(key)) continue;
+    const where = feedIds.length > 0 ? ` (feeds: ${feedIds.join(", ")})` : "";
+    ctx.addIssue({
+      code: "custom",
+      path: [key],
+      message: `unknown top-level key "${key}"${where}`,
+    });
+  }
+}
+
 export const oracleConfigSchema = z
   .object({
     version: z.literal(1),
@@ -79,7 +112,8 @@ export const oracleConfigSchema = z
       .optional(),
     feeds: z.array(feedSchema),
   })
-  .strict();
+  .strict()
+  .superRefine(checkTopLevelKeys);
 
 export type OracleConfigFile = z.infer<typeof oracleConfigSchema>;
 export type OracleFeedDefinition = z.infer<typeof feedSchema>;
@@ -241,4 +275,26 @@ export function loadOracleConfig(
     ]);
   }
   return { config: parseOracleConfig(json, origin), origin };
+}
+
+let cachedConfig: LoadedOracleConfig | undefined;
+
+/**
+ * Cached accessor over loadOracleConfig() for real-environment callers
+ * (anything reading from process.env/disk, not a test passing its own
+ * env/readFile). Reads and parses the file once per process; later callers
+ * get the same parsed object instead of re-reading disk. No reload path —
+ * a config change requires a restart, which matches how it's consumed today
+ * (module init / startup, not per-request).
+ */
+export function getOracleConfig(): LoadedOracleConfig {
+  if (!cachedConfig) {
+    cachedConfig = loadOracleConfig();
+  }
+  return cachedConfig;
+}
+
+/** Test-only: clears the cache so the next getOracleConfig() call re-reads. */
+export function resetOracleConfigCache(): void {
+  cachedConfig = undefined;
 }
