@@ -96,10 +96,8 @@ export function runOracleConfigLint(
 }
 
 if (require.main === module) {
-  process.exit(
-    runOracleConfigLint(process.argv.slice(2), {
-      out: (line) => process.stdout.write(`${line}\n`),
-      err: (line) => process.stderr.write(`${line}\n`),
-    })
-  );
+  process.exitCode = runOracleConfigLint(process.argv.slice(2), {
+    out: (line) => process.stdout.write(`${line}\n`),
+    err: (line) => process.stderr.write(`${line}\n`),
+  });
 }

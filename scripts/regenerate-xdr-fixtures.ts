@@ -4,6 +4,12 @@
  * Run after an intentional ABI / encoder change:
  *   npx ts-node scripts/regenerate-xdr-fixtures.ts
  *
+ * CI / pre-commit check (writes nothing, exits non-zero on drift):
+ *   npx ts-node scripts/regenerate-xdr-fixtures.ts --check
+ *
+ * --check compares the generated output against the fixtures on disk and names
+ * every file that would change. It never writes; a clean tree exits 0.
+ *
  * Do NOT regenerate to silence a failing test without first confirming whether
  * the contract ABI changed or the encoding regressed.
  *
@@ -401,7 +407,12 @@ function writeB64(name: string, scVal: xdr.ScVal, note?: string): void {
   writeFixtureFile(name, body);
 }
 
-fs.mkdirSync(outDir, { recursive: true });
+function writeB64(name: string, scVal: xdr.ScVal, note?: string): void {
+  const body = header + (note ? `// ${note}\n` : "") + scVal.toXDR("base64") + "\n";
+  emit(name, body);
+}
+
+if (!checkMode) fs.mkdirSync(outDir, { recursive: true });
 
 const amounts = [
   10_000n * 10_000_000n,
