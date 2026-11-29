@@ -33,6 +33,28 @@ Some files under `src/` are empty or missing in parts of the tree; see the
 snapshot caveat in
 [`docs/oracle-trust-architecture.md`](./docs/oracle-trust-architecture.md).
 
+## Oracle submission client
+
+Providers that push readings to `POST /api/v1/oracle/submissions` can use the
+small SDK client in [`sdk/submission-client.ts`](./sdk/submission-client.ts).
+It signs each reading with the provider's Ed25519 key over the canonical
+payload described in [`docs/oracle-submissions.md`](./docs/oracle-submissions.md).
+
+```ts
+import { RefractSubmissionClient } from "./sdk/submission-client";
+
+const client = new RefractSubmissionClient({
+  baseUrl: "https://api.refract.example",
+  providerId: "acme-weather",
+  privateKeyPem: process.env.ORACLE_PROVIDER_PRIVATE_KEY_PEM!,
+});
+
+await client.submit({ coverageType: "StablecoinDepeg", value: "0.9998" });
+```
+
+See the header comment of the file for the full example, including offline
+signing with `sign()` and handling `SubmissionRejectedError`.
+
 ## Quick start
 
 Start the backend and its PostgreSQL and Redis dependencies with Docker
@@ -41,6 +63,9 @@ Compose; Docker Compose initializes the database schema on first startup:
 ```bash
 docker compose up --build
 ```
+
+To run without Docker, PostgreSQL, or Redis, follow the
+[Keyboard-only sandbox walkthrough](#keyboard-only-sandbox-walkthrough).
 
 `STELLAR_NETWORK` selects `testnet`, `futurenet`, or `mainnet`; the matching
 Soroban RPC URL, Horizon URL, and network passphrase are selected together.
@@ -199,6 +224,65 @@ and a burst of API traffic cannot delay a payout.
   locally, but deployed environments should split.
 
 `docker compose up` starts both tiers.
+
+### Keyboard-only sandbox walkthrough
+
+Sandbox mode runs the API with in-memory stand-ins for Postgres, Redis, and
+Soroban RPC. It needs only Node.js 18 or newer. Every step below is a typed
+command, so no mouse or GUI is required. Use two terminal windows or tabs; the
+steps say which one to use.
+
+Terminal A (server):
+
+1. Move into the repository root:
+   ```bash
+   cd path/to/refract-backend
+   ```
+2. Confirm Node.js 18 or newer is installed:
+   ```bash
+   node --version
+   ```
+3. Install dependencies:
+   ```bash
+   npm install
+   ```
+4. Start the server in sandbox mode:
+   ```bash
+   SANDBOX_MODE=true npm run dev
+   ```
+   Wait until the terminal prints `Application listening on port 3000` (the
+   line also shows `PROCESS_ROLE=all`) and a sandbox startup banner. The server stays in the foreground and keeps
+   running until you stop it.
+
+Terminal B (check):
+
+5. Open a second terminal window or tab. Keyboard shortcut: `Cmd+T` in macOS
+   Terminal, or `Ctrl+Shift+T` in most Linux terminals. Then move into the
+   repository root again:
+   ```bash
+   cd path/to/refract-backend
+   ```
+6. Confirm the API responds:
+   ```bash
+   curl http://localhost:3000/health/live
+   ```
+   A JSON response means the app is running. If you set `PORT`, replace `3000`
+   with that value.
+
+Stop the server:
+
+7. Switch back to Terminal A with the keyboard (for example, `Cmd+Tab` or
+   `Alt+Tab`, or the window shortcut in your terminal).
+8. Press `Ctrl+C` once. The process exits and your shell prompt returns.
+9. To confirm it stopped, run this in Terminal B. `curl` reports that it could
+   not connect:
+   ```bash
+   curl http://localhost:3000/health/live
+   ```
+
+Sandbox data lives only in memory and resets on each start. Sandbox mode
+refuses to start when `NODE_ENV=production`.
+
 ## Scripts
 
 | Command | Purpose |
@@ -209,7 +293,8 @@ and a burst of API traffic cannot delay a payout.
 | `npm run start:worker` / `start:worker:prod` | Run the worker tier (dev / compiled) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint over `src/` |
-| `npm test` | Jest unit tests (includes property-based tests) |
+| `npm run test:unit` | Jest unit tests (includes property-based tests) |
+| `npm test` | Full suite: `test:unit` followed by `test:contracts` |
 | `npm run test:property` | Only the property-based / fuzz suites (`*.property.spec.ts`); set `FC_NUM_RUNS=20000` for a deeper soak, `FC_SEED=<seed>` to replay a failure |
 
 ## Operator CLI
@@ -232,7 +317,20 @@ npx ts-node scripts/operator-cli.ts audit
 Mutating commands require `--reason` and an operator identity (`--operator` or
 `OPERATOR_ID`). `pause` and `quarantine` also require `--yes` (or `--dry-run`).
 Each mutation writes its state change and a row in `operator_audit_log` in one
-transaction, then prints the before/after state. Any failure exits non-zero.
+transaction, then prints the before/after state.
+
+### Exit codes
+
+`operator-cli.ts` and `scripts/oracle-ops.ts` (the evidence-ledger CLI, see
+`src/oracle/consensus/cli.ts`) share one exit code contract
+(`src/common/cli-exit-codes.ts`), so a wrapping script can branch on the
+result the same way for either tool:
+
+| Code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Usage error — bad flags, a missing required argument, an unknown command, or a missing `--yes`/confirmation. Nothing remote was attempted. |
+| `2` | Remote/operation failure — the command was well-formed but failed while actually running (database error, unreadable or malformed evidence ledger, etc). |
 
 ## API surface
 
@@ -471,6 +569,7 @@ or on-chain state.
 - [Oracle incident runbooks](./docs/runbooks/oracle-incidents.md) — stale feeds, divergence, fail-safes, suspect sources, and restoring operation after a pause.
 - [Threat model](./docs/threat-model.md) — transaction lifecycle STRIDE assessment and prioritized follow-ups.
 - [Security policy](./SECURITY.md) — vulnerability reporting and HTTP security configuration.
+- [Submission SDK](./sdk/README.md) — client for signing and posting third-party oracle readings.
 
 ## License
 
