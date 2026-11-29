@@ -12,6 +12,9 @@
  *
  * Do NOT regenerate to silence a failing test without first confirming whether
  * the contract ABI changed or the encoding regressed.
+ *
+ * CI drift check (writes nothing; exits non-zero if any fixture would change):
+ *   npx ts-node scripts/regenerate-xdr-fixtures.ts --check
  */
 import * as fs from "fs";
 import * as path from "path";
@@ -387,21 +390,21 @@ const header =
   "// check both before regenerating.\n";
 
 const checkMode = process.argv.includes("--check");
-const drifted: string[] = [];
+const diffs: string[] = [];
 
-function emit(name: string, body: string): void {
-  const target = path.join(outDir, name);
+function writeFixtureFile(name: string, body: string): void {
+  const filePath = path.join(outDir, name);
   if (checkMode) {
-    let current: string | null = null;
-    try {
-      current = fs.readFileSync(target, "utf8");
-    } catch {
-      current = null;
-    }
-    if (current !== body) drifted.push(name);
+    const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : undefined;
+    if (existing !== body) diffs.push(filePath);
     return;
   }
-  fs.writeFileSync(target, body);
+  fs.writeFileSync(filePath, body);
+}
+
+function writeB64(name: string, scVal: xdr.ScVal, note?: string): void {
+  const body = header + (note ? `// ${note}\n` : "") + scVal.toXDR("base64") + "\n";
+  writeFixtureFile(name, body);
 }
 
 function writeB64(name: string, scVal: xdr.ScVal, note?: string): void {
@@ -454,7 +457,7 @@ const [, sharesSc] = encodeWithdrawCapitalArgs(kp.publicKey(), 5_000_000_000n);
 writeB64("provide-capital-provider.xdr.b64", providerSc);
 writeB64("provide-capital-amount.xdr.b64", amountSc);
 writeB64("withdraw-capital-shares.xdr.b64", sharesSc);
-emit(
+writeFixtureFile(
   "provide-capital-meta.json",
   JSON.stringify({ providerPubkey: kp.publicKey(), amount: "10000000000", shares: "5000000000" }, null, 2) + "\n"
 );
@@ -479,14 +482,12 @@ void Address;
 void nativeToScVal;
 
 if (checkMode) {
-  if (drifted.length > 0) {
-    console.error(`XDR fixtures are out of date (${drifted.length} file(s) would change):`);
-    for (const name of drifted) console.error(`  - ${path.join(outDir, name)}`);
-    console.error("Run `npx ts-node scripts/regenerate-xdr-fixtures.ts` to regenerate.");
-    process.exitCode = 1;
-  } else {
-    console.log(`XDR fixtures are up to date (${outDir})`);
+  if (diffs.length > 0) {
+    console.error("Fixtures are out of date. Re-run without --check to regenerate:");
+    for (const d of diffs) console.error(`  - ${d}`);
+    process.exit(1);
   }
+  console.log(`Fixtures in ${outDir} are up to date.`);
 } else {
   console.log(`Regenerated fixtures in ${outDir}`);
 }
