@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SEVERITIES } from "../oracle/oracle-reading";
 
 /** Bumped whenever a response shape changes incompatibly. */
 export const ORACLE_STATUS_API_VERSION = "v1";
