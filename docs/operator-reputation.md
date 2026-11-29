@@ -1,8 +1,62 @@
 # Operator Reputation Scoring and Consensus Weighting
 
 Model version: `operator-reputation/v1`. Implementation: `src/oracle/reputation.ts`.
+Wider design: [oracle trust architecture](./oracle-trust-architecture.md).
 
 Reputation weights each oracle operator's contribution to a corroborated value instead of counting every source equally. A long-running accurate operator outweighs a new or mediocre one, and a new operator has no influence on payout-triggering feeds until it has earned it.
+
+## Operator identity
+
+Operator credentials are configured in the `ORACLE_OPERATOR_KEYS` environment
+variable, a JSON array parsed and validated by `parseOperatorCredentials()` at
+startup (`src/oracle/admin/operator-identity.ts`). The server never stores a
+raw secret; only the SHA-256 of each key's secret part is kept in
+configuration.
+
+### Credential fields
+
+| Field | Type | Rule |
+|-------|------|------|
+| `keyId` | string | 2–63 chars, `[a-z0-9-]`, must start with `[a-z0-9]`. Duplicate key ids are rejected at startup. |
+| `actor` | string | 1–128 chars. Identifies the person or service account. |
+| `role` | string | One of `oracle:viewer`, `oracle:operator`, `oracle:admin`. |
+| `secretSha256` | string | 64 lowercase hex chars — the SHA-256 of the secret. The raw secret is never stored. |
+| `expiresAt` | string (optional) | ISO-8601 timestamp. The key is rejected after this time. |
+| `disabled` | boolean (optional) | If `true`, the key is rejected regardless of expiry. |
+
+### Token format
+
+Tokens are presented as `Authorization: Bearer <keyId>.<secret>`. The key id
+selects the credential; the secret is compared in constant time against the
+stored hash.
+
+### Roles and permissions
+
+| Role | Permissions |
+|------|-------------|
+| `oracle:viewer` | `feeds:read` |
+| `oracle:operator` | `feeds:read`, `feeds:pause`, `bootstrap:run` |
+| `oracle:admin` | `feeds:read`, `feeds:write`, `quorum:write`, `feeds:pause`, `quarantine:override`, `manual:override`, `bootstrap:run`, `audit:read` |
+
+Viewers can inspect feed state. Operators can make reversible safety-direction
+changes (pause/resume a feed, re-run a bootstrap). Only admins can alter what
+the oracle believes: feed definitions, quorum policy, quarantine overrides, and
+manual value overrides.
+
+### Authentication failure reasons
+
+Every auth failure returns a generic HTTP 401 to the caller. The specific
+reason is written to the audit log only, so callers cannot probe which key ids
+exist.
+
+| Reason | Cause |
+|--------|-------|
+| `missing_credentials` | No `Authorization` header present. |
+| `malformed_token` | Header is not in `Bearer <keyId>.<secret>` format. |
+| `unknown_key` | The key id is not in the configured list. |
+| `invalid_secret` | The key id is known but the secret does not match. |
+| `key_disabled` | The credential has `disabled: true`. |
+| `key_expired` | The credential's `expiresAt` is in the past. |
 
 ## Inputs
 
@@ -52,7 +106,7 @@ An operator is **eligible** only if both hold:
 - It has at least `MIN_HISTORY_OBSERVATIONS = 30` non-excused observations.
 - Its score is at least `ELIGIBILITY_THRESHOLD_BPS = 5000`.
 
-Operators that are not eligible are on probation. They are recorded, but read-only, and excluded from quorum.
+Operators that are not eligible are on probation. `weightOperators` gives them weight `0` and does not count them toward `eligibleCount`. Nothing in `reputation.ts` makes them read-only; enforcing that is the caller's job.
 
 ## Consensus weight
 
@@ -76,7 +130,7 @@ Ineligible operators get weight `0`.
 
 ## Auditability
 
-Each decision stamps the `weight` and `components` of every operator it used, along with `asOf` and `REPUTATION_MODEL_VERSION`. A past decision can therefore be explained from its snapshot without recomputing from current history.
+Each `ReputationScore` carries `weight`, `components`, and `asOf`. `REPUTATION_MODEL_VERSION` is exported, but the score object does not include it. The caller must persist the score and the model version with each decision. No consensus code does this yet. Once it does, a past decision can be explained from its snapshot without recomputing from current history.
 
 ## Parameters
 
@@ -90,7 +144,13 @@ Each decision stamps the `weight` and `components` of every operator it used, al
 | `MAX_CONSENSUS_WEIGHT_BPS` | 2000 | Weight cap |
 | `MIN_QUORUM_OPERATORS` | 3 | Minimum eligible operators for `ok` |
 
+## Related code that is not reputation
+
+- `src/oracle/consistency/rules.ts` defines cross-feed consistency rules (for example, a liquidation spike must coincide with a price or TVL move). It has no reputation scoring. Nothing in this document maps to it.
+- `src/oracle/consistency/evaluate.ts` evaluates those rules. It does not compile against `rules.ts`: it imports `rulesForCoverage` and reads fields such as `dependentCoverage` and `triggerThreshold`, none of which `rules.ts` exports or defines (it exports `rulesForFeed` and uses `dependentFeed`). Nothing imports either file. Treat it as unfinished until it is reconciled.
+- `src/oracle/oracle-status.service.ts` computes a per-source `reputation` from deviation off the per-minute median. It is a different heuristic from the operator model above.
+
 ## Out of scope
 
 - Staking or slashing mechanics (external contract).
-- Persistence of snapshots, the scheduled recomputation job, and the consensus layer that consumes weights. These depend on operator registry, observation, and dispute data that does not yet exist in this repository.
+- Persistence of `OperatorHistory` inputs and scores, the scheduled recomputation job, and the consensus layer that consumes weights. These depend on operator registry, observation, and dispute data that does not yet exist in this repository. The source-level state that does exist is in `oracle_source_health` (migration 002).
