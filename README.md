@@ -33,6 +33,28 @@ Some files under `src/` are empty or missing in parts of the tree; see the
 snapshot caveat in
 [`docs/oracle-trust-architecture.md`](./docs/oracle-trust-architecture.md).
 
+## Oracle submission client
+
+Providers that push readings to `POST /api/v1/oracle/submissions` can use the
+small SDK client in [`sdk/submission-client.ts`](./sdk/submission-client.ts).
+It signs each reading with the provider's Ed25519 key over the canonical
+payload described in [`docs/oracle-submissions.md`](./docs/oracle-submissions.md).
+
+```ts
+import { RefractSubmissionClient } from "./sdk/submission-client";
+
+const client = new RefractSubmissionClient({
+  baseUrl: "https://api.refract.example",
+  providerId: "acme-weather",
+  privateKeyPem: process.env.ORACLE_PROVIDER_PRIVATE_KEY_PEM!,
+});
+
+await client.submit({ coverageType: "StablecoinDepeg", value: "0.9998" });
+```
+
+See the header comment of the file for the full example, including offline
+signing with `sign()` and handling `SubmissionRejectedError`.
+
 ## Quick start
 
 Start the backend and its PostgreSQL and Redis dependencies with Docker
@@ -200,7 +222,8 @@ and a burst of API traffic cannot delay a payout.
 | `npm run start:worker` / `start:worker:prod` | Run the worker tier (dev / compiled) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint over `src/` |
-| `npm test` | Jest unit tests (includes property-based tests) |
+| `npm run test:unit` | Jest unit tests (includes property-based tests) |
+| `npm test` | Full suite: `test:unit` followed by `test:contracts` |
 | `npm run test:property` | Only the property-based / fuzz suites (`*.property.spec.ts`); set `FC_NUM_RUNS=20000` for a deeper soak, `FC_SEED=<seed>` to replay a failure |
 
 ## Operator CLI
@@ -223,7 +246,20 @@ npx ts-node scripts/operator-cli.ts audit
 Mutating commands require `--reason` and an operator identity (`--operator` or
 `OPERATOR_ID`). `pause` and `quarantine` also require `--yes` (or `--dry-run`).
 Each mutation writes its state change and a row in `operator_audit_log` in one
-transaction, then prints the before/after state. Any failure exits non-zero.
+transaction, then prints the before/after state.
+
+### Exit codes
+
+`operator-cli.ts` and `scripts/oracle-ops.ts` (the evidence-ledger CLI, see
+`src/oracle/consensus/cli.ts`) share one exit code contract
+(`src/common/cli-exit-codes.ts`), so a wrapping script can branch on the
+result the same way for either tool:
+
+| Code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Usage error — bad flags, a missing required argument, an unknown command, or a missing `--yes`/confirmation. Nothing remote was attempted. |
+| `2` | Remote/operation failure — the command was well-formed but failed while actually running (database error, unreadable or malformed evidence ledger, etc). |
 
 ## API surface
 
@@ -462,6 +498,7 @@ or on-chain state.
 - [Oracle incident runbooks](./docs/runbooks/oracle-incidents.md) — stale feeds, divergence, fail-safes, suspect sources, and restoring operation after a pause.
 - [Threat model](./docs/threat-model.md) — transaction lifecycle STRIDE assessment and prioritized follow-ups.
 - [Security policy](./SECURITY.md) — vulnerability reporting and HTTP security configuration.
+- [Submission SDK](./sdk/README.md) — client for signing and posting third-party oracle readings.
 
 ## License
 
