@@ -12,6 +12,10 @@ export interface SettlementResult {
   txHash?: string;
   error?: string;
   code?: string;
+  /** Number of attempts consumed so far for this claim. */
+  attemptCount?: number;
+  /** True when the retry budget is exhausted and the claim is terminal. */
+  terminal?: boolean;
 }
 
 /**
