@@ -4,6 +4,17 @@ import { IsInt, IsOptional, IsString, Max, Min } from "class-validator";
 
 export const MAX_PAGE_LIMIT = 100;
 
+/**
+ * 1-based page number for a given offset/limit. No endpoint is offset-paged
+ * today (list endpoints use `paginateDesc`'s keyset cursor instead), but
+ * this is kept available so any future offset-based listing or page-number
+ * display starts from a correct, tested conversion rather than a bare
+ * `Math.floor(offset / limit)`, which yields page 0 for offset 0.
+ */
+export function offsetToPageNumber(offset: number, limit: number): number {
+  return Math.floor(offset / limit) + 1;
+}
+
 /** `?limit=&cursor=` accepted by every paginated list endpoint. */
 export class PageQueryDto {
   @IsOptional()
@@ -59,6 +70,38 @@ export function decodeCursor(cursor: string): PageKey {
 function compareDesc(a: PageKey, b: PageKey): number {
   if (a.at !== b.at) return b.at - a.at;
   return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
+/**
+ * 1-based page number for a raw row `offset`. Uses `Math.floor` so a
+ * non-multiple offset (e.g. 15 with limit 10) still maps to the page that
+ * contains it (page 2) instead of truncating to the wrong page.
+ */
+export function pageFromOffset(offset: number, limit: number): number {
+  if (!Number.isFinite(offset) || !Number.isFinite(limit) || limit <= 0) {
+    throw new BadRequestException({ error: "Invalid pagination offset/limit" });
+  }
+  return Math.floor(Math.max(0, offset) / limit) + 1;
+}
+
+/**
+ * Offset-paginates `rows`: derives the page with `Math.floor(offset / limit)`
+ * while slicing from the raw offset, so partial offsets are honoured.
+ */
+export function paginateOffset<T>(
+  rows: readonly T[],
+  offset: number,
+  limit: number
+): { items: T[]; page: number; offset: number; limit: number; total: number } {
+  const page = pageFromOffset(offset, limit);
+  const start = Math.max(0, Math.floor(offset));
+  return {
+    items: rows.slice(start, start + limit),
+    page,
+    offset: start,
+    limit,
+    total: rows.length,
+  };
 }
 
 /**
