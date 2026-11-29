@@ -41,6 +41,8 @@ Commands (all read-only; they read the persisted evidence ledger):
 
 Common options:
   --ledger-file <path>   Evidence ledger JSONL (default: $EVIDENCE_LEDGER_PATH)
+  --json                 On error, print a JSON object (message + code) instead of
+                         a human-readable line.
 `;
 
 export function parseFlags(argv: string[]): { command?: string; flags: Record<string, string> } {
