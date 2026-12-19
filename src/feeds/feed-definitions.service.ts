@@ -64,7 +64,8 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     await this.invalidateActiveCache();
-    await this.safeRefresh();
+    // Fail loudly at startup if any persisted definition is invalid.
+    await this.reload();
     this.reloadTimer = setInterval(() => void this.safeRefresh(), this.reloadIntervalMs);
     this.reloadTimer.unref();
   }
@@ -72,6 +73,28 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy(): void {
     clearInterval(this.reloadTimer);
   }
+
+  /**
+   * Explicit reload entry point for operators to pick up feed definition
+   * changes without restarting the process. Validates every definition and
+   * throws if any is invalid, so bad config is never silently cached.
+   */
+  async reload(): Promise<void> {
+    const records = await this.fetchAllFromDb();
+    const validated = records.map((record) => {
+      const parsed = feedDefinitionSchema.safeParse(record.definition);
+      if (!parsed.success) {
+        throw new BadRequestException({
+          code: "FEED_INVALID",
+          error: `Feed ${record.feedKey} definition is invalid.`,
+          issues: parsed.error.issues,
+        });
+      }
+      return { ...record, definition: parsed.data };
+    });
+    this.cache = new Map(validated.map((record) => [record.feedKey, record]));
+  }
+=======
 
   /** Latest version of every feed that is enabled. Used by the monitor. */
   getEnabledFeeds(): FeedDefinitionRecord[] {
@@ -212,10 +235,19 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async fetchAllFromDb(): Promise<FeedDefinitionRecord[]> {
+    const result = await this.db.query<FeedRow>(
+      `SELECT DISTINCT ON (feed_key)
+              feed_key, version, definition, previous_definition, change_type, changed_by, changed_at
+         FROM oracle_feed_definitions
+        ORDER BY feed_key, version DESC`,
+    );
+    return result.rows.map(toRecord);
+  }
+
   private async safeRefresh(): Promise<void> {
     try {
-      const records = await this.listLatest();
-      this.cache = new Map(records.map((record) => [record.feedKey, record]));
+      await this.reload();
     } catch (err) {
       // Keep serving the last good snapshot; the next interval retries.
       this.logger.warn(`Feed definition reload failed: ${(err as Error).message}`);
