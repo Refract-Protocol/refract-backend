@@ -44,7 +44,12 @@ export function assertOracleConfigAtStartup(
   try {
     loaded = primeOracleConfigCache(loadOracleConfig(env));
   } catch (error) {
-    throw new OracleConfigInvalidError(error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    // Parse/load failures (including unknown-key rejections) always stop
+    // startup, even in sandbox mode, because the config cannot be trusted.
+    throw new OracleConfigInvalidError(
+      `Refusing to start: failed to load oracle feed config.\n${message}`
+    );
   }
 
   const report = validateOracleConfig(loaded.config, {

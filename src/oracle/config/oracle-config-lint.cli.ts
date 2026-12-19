@@ -75,8 +75,14 @@ export function runOracleConfigLint(
       : env;
     loaded = loadOracleConfig(source, readFile);
   } catch (error) {
-    if (json && error instanceof OracleConfigParseError) {
-      io.out(JSON.stringify({ valid: false, origin: error.origin, parseErrors: error.issues }, null, 2));
+    if (error instanceof OracleConfigParseError) {
+      // Unknown-key errors from the loader name the config path and each
+      // unrecognised key; surface them the same way startup does.
+      if (json) {
+        io.out(JSON.stringify({ valid: false, origin: error.origin, parseErrors: error.issues }, null, 2));
+      } else {
+        io.err(error.message);
+      }
     } else {
       io.err(error instanceof Error ? error.message : String(error));
     }
