@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { LoadedOracleConfig, OracleConfigFile, OracleConfigParseError, loadOracleConfig } from "./oracle-feed-config";
-import { formatReport, validateOracleConfig } from "./oracle-config.validator";
+import { OracleConfigReport, formatReport, validateOracleConfig } from "./oracle-config.validator";
 
 const USAGE = `Usage: oracle-config-lint [--file <path>] [--network <testnet|futurenet|mainnet>] [--strict] [--json]
 
@@ -23,6 +23,15 @@ Exit codes: 0 valid, 1 invalid, 2 usage error or unreadable/malformed config.`;
 export interface LintIo {
   out(line: string): void;
   err(line: string): void;
+}
+
+/**
+ * Human-readable formatting of a validation report, shared between the lint
+ * CLI and startup validation. Includes the config origin, each offending feed
+ * name and the failing field/code for every error and warning.
+ */
+export function formatValidationReport(report: OracleConfigReport, origin?: string): string {
+  return formatReport(report, origin);
 }
 
 /** Feed ids that appear more than once in the raw config, in first-seen order. */
@@ -89,7 +98,7 @@ export function runOracleConfigLint(
   if (json) {
     io.out(JSON.stringify({ valid, origin: loaded.origin, network, strict, ...report }, null, 2));
   } else {
-    (valid ? io.out : io.err)(formatReport(report, loaded.origin));
+    (valid ? io.out : io.err)(formatValidationReport(report, loaded.origin));
     io.out(valid ? "OK" : "FAILED");
   }
   return valid ? 0 : 1;
