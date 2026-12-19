@@ -25,6 +25,10 @@ const { data, evidence } = await getJsonWithEvidence<T>(url, params, timeoutMs, 
 - **No retry** on timeout, network error or 5xx. **No `Retry-After` handling.**
 - **Errors are not normalised.** Callers receive raw axios errors or `SyntaxError`, not
   `ProviderHttpError`.
+- **Correlation ID forwarding.** When an inbound request has a correlation ID (set by
+  `src/common/correlation-id.middleware.ts`), it is read from the active request context and
+  sent on the outbound provider request as the `x-correlation-id` header. If no correlation ID
+  is active (e.g. background jobs or unit tests), the header is omitted entirely.
 
 ## ProviderHttpClient (httpClient.ts)
 

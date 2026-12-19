@@ -43,7 +43,10 @@ export class HealthController {
   async getReadiness(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const result = await this.healthService.getReadiness();
     res.status(result.ready ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE);
-    return respond(req, res, result);
+    return respond(req, res, {
+      ...result,
+      checks: result.checks ?? {},
+    });
   }
 
   /**

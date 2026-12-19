@@ -15,6 +15,7 @@ export const METRIC_HELP = {
   refract_soroban_rpc_duration_seconds: "Soroban RPC call duration in seconds, labeled by method and outcome.",
   refract_oracle_checks_total: "Oracle checks completed, labeled by coverage type and outcome.",
   refract_oracle_check_duration_seconds: "Oracle check duration in seconds.",
+  refract_oracle_ticks_total: "Oracle refresh ticks completed, labeled by outcome.",
   refract_oracle_stage_duration_seconds: "Oracle feed processing duration by feed and pipeline stage.",
   refract_oracle_deadline_breaches_total: "Oracle feed publication deadlines breached, labeled by feed and stage.",
   refract_oracle_deadline_overrun_seconds: "Time by which oracle feed processing exceeded its publication deadline.",
@@ -87,7 +88,7 @@ export class MetricsService implements RelayerMetricsSink {
   });
   private readonly oracleTicks = new Counter<"outcome">({
     name: "refract_oracle_ticks_total",
-    help: "Oracle refresh ticks completed, labeled by outcome.",
+    help: METRIC_HELP.refract_oracle_ticks_total,
     labelNames: ["outcome"],
     registers: [this.registry],
   });
