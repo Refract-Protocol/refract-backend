@@ -8,7 +8,10 @@ export class MetricsController {
 
   @Get("metrics")
   async metrics(@Res() response: Response): Promise<void> {
-    response.setHeader("Content-Type", this.metricsService.contentType);
+    response.setHeader(
+      "Content-Type",
+      "text/plain; version=0.0.4; charset=utf-8",
+    );
     response.send(await this.metricsService.metrics());
   }
 }
