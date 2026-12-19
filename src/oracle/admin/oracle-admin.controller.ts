@@ -6,6 +6,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  InternalServerErrorException,
   NotFoundException,
   Param,
   Post,
@@ -19,7 +20,7 @@ import {
 import { z } from "zod";
 import { OracleConfigParseError, parseOracleConfig } from "../config/oracle-feed-config";
 import { SourceBootstrapService } from "../bootstrap/source-bootstrap.service";
-import { OracleAuditLog, currentActor } from "./oracle-audit";
+import { AuditWriteError, OracleAuditLog, currentActor } from "./oracle-audit";
 import {
   ControlConflictError,
   ControlNotFoundError,
@@ -69,7 +70,7 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   return result.data;
 }
 
-/** Maps registry errors to HTTP. */
+/** Maps registry and audit errors to HTTP. */
 function run<T>(fn: () => T): T {
   try {
     return fn();
@@ -78,6 +79,13 @@ function run<T>(fn: () => T): T {
     if (error instanceof ControlConflictError) throw new ConflictException({ error: error.message });
     if (error instanceof ControlValidationError) {
       throw new UnprocessableEntityException({ error: error.message, issues: error.issues });
+    }
+    if (error instanceof AuditWriteError) {
+      throw new InternalServerErrorException({
+        error: "Audit write failed; control-plane action was not recorded",
+        actor: error.actor,
+        action: error.action,
+      });
     }
     throw error;
   }
@@ -223,11 +231,22 @@ export class OracleAdminController {
     const { force } = parse(bootstrapBody, body ?? {});
     const source = run(() => this.registry.getFeed(feedId)).definition.sources.find((s) => s.id === sourceId);
     if (!source) throw new NotFoundException({ error: `Feed "${feedId}" has no source "${sourceId}"` });
-    return this.bootstrap.bootstrapSource(
-      feedId,
-      { sourceId, adapter: source.adapter, params: source.params },
-      { force, requestedBy: currentActor() }
-    );
+    try {
+      return await this.bootstrap.bootstrapSource(
+        feedId,
+        { sourceId, adapter: source.adapter, params: source.params },
+        { force, requestedBy: currentActor() }
+      );
+    } catch (error) {
+      if (error instanceof AuditWriteError) {
+        throw new InternalServerErrorException({
+          error: "Audit write failed; control-plane action was not recorded",
+          actor: error.actor,
+          action: error.action,
+        });
+      }
+      throw error;
+    }
   }
 
   // ── Audit trail ───────────────────────────────────────────────────────

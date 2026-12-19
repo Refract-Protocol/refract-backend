@@ -10,8 +10,8 @@ import { normalizeStrKey } from '../validators/stellar-address.validator';
  * explicitly to every `:address` route parameter. Muxed accounts (`M...`) are
  * rejected because they are not valid contract-invocation sources.
  *
- * Input is trimmed and uppercased before validation, and the normalized value
- * is returned so downstream code always sees the canonical form.
+ * Input is validated as-is (no trimming) and returned unchanged so downstream
+ * code never receives surrounding whitespace.
  */
 @Injectable()
 export class StellarAddressPipe implements PipeTransform<string, string> {
@@ -23,18 +23,24 @@ export class StellarAddressPipe implements PipeTransform<string, string> {
     // `@Param()`, where "address" remains the honest description.
     const field = metadata.data ?? 'address';
 
-    if (typeof value !== 'string' || value.length !== 56) {
+    if (typeof value !== 'string' || value !== value.trim() || /\s/.test(value)) {
+      throw new BadRequestException(
+        `${field} must not contain leading, trailing, or internal whitespace`,
+      );
+    }
+
+    if (value.length !== 56) {
       throw new BadRequestException(
         `${field} must be exactly 56 characters long (a Stellar public key, starting with G)`,
       );
     }
 
-    if (!StrKey.isValidEd25519PublicKey(trimmed)) {
+    if (!StrKey.isValidEd25519PublicKey(value)) {
       throw new BadRequestException(
         `${field} is not a valid Stellar public key (bad version byte or checksum)`,
       );
     }
 
-    return trimmed;
+    return value;
   }
 }
