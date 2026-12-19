@@ -187,9 +187,13 @@ export class PoolEventIngestionService implements OnModuleDestroy {
         "events"
       );
 
+      const normalizedEvents: NormalizedPoolEvent[] = [];
       for (const event of response.events) {
         const normalized = normalizePoolEvent(event);
-        if (normalized) await this.insertEvent(client, normalized);
+        if (normalized) normalizedEvents.push(normalized);
+      }
+      if (normalizedEvents.length > 0) {
+        await this.insertEvents(client, normalizedEvents);
       }
 
       const isFullPage = response.events.length === EVENT_PAGE_SIZE;
@@ -224,15 +228,17 @@ export class PoolEventIngestionService implements OnModuleDestroy {
       : { startLedger: Number(checkpoint.next_start_ledger) };
   }
 
-  private async insertEvent(client: PoolClient, event: NormalizedPoolEvent): Promise<void> {
-    await client.query(
-      `INSERT INTO soroban_pool_events (
-         event_id, cursor, contract_id, event_type, ledger, tx_hash, ledger_closed_at,
-         holder, on_chain_policy_id, amount, secondary_amount, expires_at, payload
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
-       ON CONFLICT (contract_id, event_id) DO NOTHING`,
-      [
+  private async insertEvents(client: PoolClient, events: NormalizedPoolEvent[]): Promise<void> {
+    const params: unknown[] = [];
+    const valueClauses: string[] = [];
+
+    events.forEach((event, index) => {
+      const base = index * 13;
+      valueClauses.push(
+        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, ` +
+          `$${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}::jsonb)`
+      );
+      params.push(
         event.eventId,
         event.cursor,
         event.contractId,
@@ -245,8 +251,18 @@ export class PoolEventIngestionService implements OnModuleDestroy {
         event.amount,
         event.secondaryAmount,
         event.expiresAt,
-        event.payload,
-      ]
+        event.payload
+      );
+    });
+
+    await client.query(
+      `INSERT INTO soroban_pool_events (
+         event_id, cursor, contract_id, event_type, ledger, tx_hash, ledger_closed_at,
+         holder, on_chain_policy_id, amount, secondary_amount, expires_at, payload
+       )
+       VALUES ${valueClauses.join(", ")}
+       ON CONFLICT (contract_id, event_id) DO NOTHING`,
+      params
     );
   }
 }

@@ -11,9 +11,13 @@ import { SorobanRpcService } from "../stellar/soroban-rpc.service";
 // and the Dockerfile copies it into the image. A TS import would break rootDir: src.
 const APP_VERSION: string = require("../../package.json").version;
 
+const DB_CHECK_TTL_MS = 3_000;
+
 @Injectable()
 export class HealthService {
   private readonly logger = new Logger(HealthService.name);
+  private dbCheckCache?: { value: boolean; expiresAt: number };
+  private dbCheckInFlight?: Promise<boolean>;
 
   constructor(
     @Optional() private readonly oracleTrust?: OracleTrustService,
@@ -47,7 +51,7 @@ export class HealthService {
     const feedReadiness = this.oracleTrust?.readiness();
     const infrastructure = await this.getInfrastructureReadiness();
     const [postgres, redis] = await Promise.all([
-      Promise.resolve(this.database?.isAvailable() ?? this.dbService?.isAvailable() ?? false),
+      this.checkDatabase(),
       this.cache ? this.cache.ping() : Promise.resolve(false),
     ]);
     const checks = {
@@ -103,7 +107,7 @@ export class HealthService {
       trustMode: readiness.trustMode,
       dependencies: {
         ...readiness.checks,
-        postgres: this.database?.isAvailable() ?? this.dbService?.isAvailable() ?? false,
+        postgres: await this.checkDatabase(),
         redis: this.cache ? this.cache.isConnected() : false,
       },
       feeds: readiness.feeds,
@@ -137,6 +141,42 @@ export class HealthService {
       this.logger.warn(`Dead-letter depth probe failed: ${errorMessage(error)}`);
       return { depth: -1, warnings: [] };
     }
+  }
+
+  /**
+   * Caches a successful database availability check for a short window so
+   * frequent liveness/readiness probes do not hit the database every time.
+   * Failures are never cached, so the next probe re-checks immediately.
+   */
+  private async checkDatabase(): Promise<boolean> {
+    const now = Date.now();
+    if (this.dbCheckCache && this.dbCheckCache.expiresAt > now) {
+      return this.dbCheckCache.value;
+    }
+    if (this.dbCheckInFlight) {
+      return this.dbCheckInFlight;
+    }
+    const probe = (async () => {
+      try {
+        const available = await Promise.resolve(
+          this.database?.isAvailable() ?? this.dbService?.isAvailable() ?? false,
+        );
+        if (available) {
+          this.dbCheckCache = { value: true, expiresAt: Date.now() + DB_CHECK_TTL_MS };
+        } else {
+          this.dbCheckCache = undefined;
+        }
+        return available;
+      } catch (error) {
+        this.logger.warn(`Database readiness probe failed: ${errorMessage(error)}`);
+        this.dbCheckCache = undefined;
+        return false;
+      } finally {
+        this.dbCheckInFlight = undefined;
+      }
+    })();
+    this.dbCheckInFlight = probe;
+    return probe;
   }
 
   private async checkRpc(): Promise<boolean> {
