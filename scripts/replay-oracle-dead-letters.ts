@@ -12,6 +12,7 @@
  */
 import { Pool } from "pg";
 import { OracleDeadLetterRepository } from "../src/oracle/oracle-dead-letter.repository";
+import { EXIT_SUCCESS, EXIT_USAGE_ERROR } from "../src/common/cli-exit-codes";
 
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -39,18 +40,17 @@ async function main(): Promise<void> {
           const outcome = await deadLetters.replay(id);
           console.log(outcome);
           const succeeded = outcome === "inserted" || outcome === "duplicate";
-          console.log(`Replay summary: succeeded=${succeeded ? 1 : 0} failed=${succeeded ? 0 : 1}`);
-          if (!succeeded) {
-            process.exitCode = 1;
-          }
+          const replayed = succeeded ? 1 : 0;
+          const failed = succeeded ? 0 : 1;
+          console.log(`Replay summary: replayed=${replayed} failed=${failed}`);
+          process.exitCode = failed > 0 ? EXIT_USAGE_ERROR : EXIT_SUCCESS;
         } else {
           const counts = await deadLetters.replayPending(parseInt(flag("--limit") ?? "100", 10));
           console.log(counts);
-          const succeeded = counts.inserted + counts.duplicate;
-          console.log(`Replay summary: succeeded=${succeeded} failed=${counts.failed}`);
-          if (counts.failed > 0) {
-            process.exitCode = 1;
-          }
+          const replayed = counts.inserted + counts.duplicate;
+          const failed = counts.failed;
+          console.log(`Replay summary: replayed=${replayed} failed=${failed}`);
+          process.exitCode = failed > 0 ? EXIT_USAGE_ERROR : EXIT_SUCCESS;
         }
         break;
       }
