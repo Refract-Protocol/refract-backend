@@ -8,7 +8,7 @@
  */
 import { Pool } from "pg";
 import { MutationAction, OperatorControls } from "../src/oracle/operator-controls";
-import { CliUsageError, EXIT_REMOTE_ERROR, EXIT_USAGE_ERROR } from "../src/common/cli-exit-codes";
+import { CliUsageError, EXIT_REMOTE_ERROR, EXIT_SUCCESS, EXIT_USAGE_ERROR } from "../src/common/cli-exit-codes";
 
 const USAGE = `Usage: operator-cli <command> [args] [flags]
 
@@ -42,11 +42,19 @@ export interface ParsedArgs {
 const VALUE_FLAGS = new Set(["reason", "operator", "limit"]);
 const BOOL_FLAGS = new Set(["dry-run", "yes", "help", "json"]);
 
+export function printUsage(): void {
+  console.log(USAGE);
+}
+
 export function parseArgs(argv: string[]): ParsedArgs {
   const flags: Record<string, string | boolean> = {};
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === "-h") {
+      flags.help = true;
+      continue;
+    }
     if (!a.startsWith("--")) {
       rest.push(a);
       continue;
@@ -75,9 +83,13 @@ function limitOf(flags: ParsedArgs["flags"]): number {
 
 async function main(): Promise<void> {
   const { command, positional, flags } = parseArgs(process.argv.slice(2));
-  if (!command || flags.help) {
-    console.log(USAGE);
-    return;
+  if (flags.help) {
+    printUsage();
+    process.exit(EXIT_SUCCESS);
+  }
+  if (!command) {
+    printUsage();
+    process.exit(EXIT_USAGE_ERROR);
   }
   const url = process.env.DATABASE_URL?.trim();
   if (!url) throw new CliUsageError("DATABASE_URL is not set");
@@ -164,7 +176,8 @@ async function main(): Promise<void> {
         console.log(`  after:   ${JSON.stringify(res.after)}`);
       }
     } else {
-      throw new CliUsageError(`unknown command "${command}"\n\n${USAGE}`);
+      printUsage();
+      throw new CliUsageError(`unknown command "${command}"`);
     }
   } finally {
     await pool.end();
