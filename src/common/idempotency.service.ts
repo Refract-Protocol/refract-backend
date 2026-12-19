@@ -44,6 +44,20 @@ export class IdempotencyService {
   }
 
   /**
+   * Normalize an incoming `Idempotency-Key` header value. Missing, empty, or
+   * whitespace-only keys are treated as absent (returns `null`) so they are
+   * never looked up or persisted.
+   */
+  static normalizeKey(key?: string | null): string | null {
+    if (typeof key !== "string") {
+      return null;
+    }
+    const trimmed = key.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+=======
+
+  /**
    * Attempt to acquire an idempotency lock for `key`.
    *
    * Returns `{ hit: false }` if the key is new (proceed with the write).
@@ -58,7 +72,13 @@ export class IdempotencyService {
     method = "POST",
     path = endpoint
   ): Promise<{ hit: false } | { hit: true; record: IdempotencyRecord }> {
-    const scopedKey = IdempotencyService.scopedKey(key, method, path);
+    const normalizedKey = IdempotencyService.normalizeKey(key);
+    if (normalizedKey === null) {
+      // Blank/missing key — skip idempotency handling entirely.
+      return { hit: false };
+    }
+
+    const scopedKey = IdempotencyService.scopedKey(normalizedKey, method, path);
     const existing = await this.db.query<{
       key: string;
       endpoint: string;
@@ -94,13 +114,13 @@ export class IdempotencyService {
       if (ageMs < IdempotencyService.LOCK_TIMEOUT_MS) {
         throw new ConflictException({
           error: "A request with this Idempotency-Key is already in progress. Retry after it completes.",
-          idempotencyKey: key,
+          idempotencyKey: normalizedKey,
         });
       }
 
       // Stale lock — the original request crashed before committing.
       // Delete and let this request proceed as fresh.
-      this.logger.warn(`Stale idempotency lock for key=${key} (age=${ageMs}ms). Proceeding as new request.`);
+      this.logger.warn(`Stale idempotency lock for key=${normalizedKey} (age=${ageMs}ms). Proceeding as new request.`);
       await this.db.query(`DELETE FROM idempotency_keys WHERE key = $1 AND endpoint = $2`, [scopedKey, endpoint]);
     }
 
@@ -124,13 +144,18 @@ export class IdempotencyService {
     responseBody: unknown,
     statusCode = 201
   ): Promise<void> {
+    const normalizedKey = IdempotencyService.normalizeKey(key);
+    if (normalizedKey === null) {
+      return;
+    }
+
     await this.db.query(
       `UPDATE idempotency_keys
           SET response_body = $3,
               status_code   = $4,
               committed     = true
         WHERE key = $1 AND endpoint = $2`,
-      [key, endpoint, JSON.stringify(responseBody), statusCode]
+      [normalizedKey, endpoint, JSON.stringify(responseBody), statusCode]
     );
   }
 
@@ -139,9 +164,14 @@ export class IdempotencyService {
    * error the client cannot fix by retrying — don't cache the error).
    */
   async release(key: string, endpoint: string): Promise<void> {
+    const normalizedKey = IdempotencyService.normalizeKey(key);
+    if (normalizedKey === null) {
+      return;
+    }
+
     await this.db.query(
       `DELETE FROM idempotency_keys WHERE key = $1 AND endpoint = $2 AND committed = false`,
-      [key, endpoint]
+      [normalizedKey, endpoint]
     );
   }
 }
