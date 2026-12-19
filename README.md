@@ -55,6 +55,25 @@ await client.submit({ coverageType: "StablecoinDepeg", value: "0.9998" });
 See the header comment of the file for the full example, including offline
 signing with `sign()` and handling `SubmissionRejectedError`.
 
+## First run
+
+Sandbox mode is the recommended first run: it needs no Postgres, Redis, or
+Soroban RPC and prints a prominent startup banner when it boots.
+
+1. Copy the example environment file (variable names match `.env.example`):
+   ```bash
+   cp .env.example .env
+   ```
+2. Set `SANDBOX_MODE=true` in `.env` (or pass it inline, as below).
+3. Install dependencies and start the server:
+   ```bash
+   npm install
+   SANDBOX_MODE=true npm run dev
+   ```
+   Wait for the sandbox startup banner in the terminal; it confirms the
+   in-memory stand-ins are active. Sandbox mode is refused when
+   `NODE_ENV=production`.
+
 ## Quick start
 
 Start the backend and its PostgreSQL and Redis dependencies with Docker

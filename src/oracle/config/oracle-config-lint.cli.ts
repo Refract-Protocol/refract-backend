@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { CLI_EXIT_CODES } from "../common/cli-exit-codes";
 import { LoadedOracleConfig, OracleConfigFile, OracleConfigParseError, loadOracleConfig } from "./oracle-feed-config";
 import { formatReport, validateOracleConfig } from "./oracle-config.validator";
 
@@ -18,7 +19,66 @@ See docs/oracle-feeds.example.json for the canonical reference config shape.
 Example:
   npx ts-node scripts/oracle-config-lint.ts --file docs/oracle-feeds.example.json
 
-Exit codes: 0 valid, 1 invalid, 2 usage error or unreadable/malformed config.`;
+Exit codes: 0 valid, validation failure code for invalid config, 2 usage error or unreadable/malformed config.`;
+
+/** Field names that may appear in validator messages, longest first for greedy matching. */
+const FEED_FIELDS = [
+  "quorum",
+  "minSources",
+  "maxAgeSeconds",
+  "maxDeviationBps",
+  "sources",
+  "url",
+  "id",
+  "name",
+  "asset",
+  "network",
+];
+
+/**
+ * Derive the failing feed index and field name for a validator error message.
+ * The validator's messages reference feed ids (e.g. `feeds[foo].quorum`) or
+ * field paths; this maps them back to the raw config entry without altering
+ * the validator's pass/fail semantics.
+ */
+function describeInvalidFeed(
+  message: string,
+  config: OracleConfigFile
+): { index: number; field: string } | undefined {
+  const idMatch = /feeds\[([^\]]+)\]/.exec(message);
+  if (idMatch) {
+    const index = config.feeds.findIndex((feed) => feed.id === idMatch[1]);
+    if (index >= 0) {
+      const field = FEED_FIELDS.find((name) => message.includes(`.${name}`)) ?? "unknown";
+      return { index, field };
+    }
+  }
+  const indexMatch = /feeds\[(\d+)\]/.exec(message);
+  if (indexMatch) {
+    const index = Number(indexMatch[1]);
+    if (index >= 0 && index < config.feeds.length) {
+      const field = FEED_FIELDS.find((name) => message.includes(`.${name}`)) ?? "unknown";
+      return { index, field };
+    }
+  }
+  return undefined;
+}
+
+/** Print one line per invalid feed entry with its index and failing field. */
+function reportInvalidFeeds(
+  messages: string[],
+  config: OracleConfigFile,
+  io: LintIo
+): void {
+  for (const message of messages) {
+    const located = describeInvalidFeed(message, config);
+    if (located) {
+      io.err(`Invalid feed at index ${located.index} (field "${located.field}"): ${message}`);
+    } else {
+      io.err(`Invalid feed entry: ${message}`);
+    }
+  }
+}
 
 export interface LintIo {
   out(line: string): void;
@@ -64,7 +124,7 @@ export function runOracleConfigLint(
     } else {
       io.err(`Unknown or incomplete argument "${arg}"`);
       io.err(USAGE);
-      return 2;
+      return CLI_EXIT_CODES.USAGE_ERROR;
     }
   }
 
@@ -80,7 +140,7 @@ export function runOracleConfigLint(
     } else {
       io.err(error instanceof Error ? error.message : String(error));
     }
-    return 2;
+    return CLI_EXIT_CODES.USAGE_ERROR;
   }
 
   const report = validateOracleConfig(loaded.config, { network, env });
@@ -90,9 +150,12 @@ export function runOracleConfigLint(
     io.out(JSON.stringify({ valid, origin: loaded.origin, network, strict, ...report }, null, 2));
   } else {
     (valid ? io.out : io.err)(formatReport(report, loaded.origin));
+    if (!valid) {
+      reportInvalidFeeds(report.errors, loaded.config, io);
+    }
     io.out(valid ? "OK" : "FAILED");
   }
-  return valid ? 0 : 1;
+  return valid ? 0 : CLI_EXIT_CODES.VALIDATION_ERROR;
 }
 
 if (require.main === module) {
