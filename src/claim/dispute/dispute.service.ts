@@ -228,6 +228,9 @@ export class DisputeService implements OnApplicationBootstrap {
       if (!TRANSITIONS[row.status].includes(input.to)) {
         throw new ConflictException(`Cannot move dispute from ${row.status} to ${input.to}`);
       }
+      if (input.to !== "under_review" && TRANSITIONS[input.to].length === 0 && row.status !== "under_review") {
+        throw new ConflictException(`Dispute ${id} is ${row.status} and cannot be resolved to ${input.to}`);
+      }
 
       if (input.to === "reversed") {
         if (!input.replacementDecisionId?.trim()) {

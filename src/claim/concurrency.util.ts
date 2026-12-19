@@ -48,3 +48,35 @@ export class SerialQueue {
     return run;
   }
 }
+
+export type LockAcquisitionResult =
+  | { acquired: true }
+  | { acquired: false; reason: "timeout" };
+
+/**
+ * Attempts to acquire a named lock, waiting up to `timeoutMs` for any
+ * in-flight holder to release it. On timeout an explicit failure result is
+ * returned so callers never proceed into critical work (e.g. settlement)
+ * without holding the lock.
+ */
+export class TimedLock {
+  private readonly held = new Set<string>();
+
+  async acquire(key: string, timeoutMs: number): Promise<LockAcquisitionResult> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    for (;;) {
+      if (!this.held.has(key)) {
+        this.held.add(key);
+        return { acquired: true };
+      }
+      if (Date.now() >= deadline) {
+        return { acquired: false, reason: "timeout" };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  release(key: string): void {
+    this.held.delete(key);
+  }
+}
