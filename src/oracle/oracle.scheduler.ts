@@ -1,6 +1,7 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from "@nestjs/common";
+import { Injectable, OnModuleInit, OnModuleDestroy, Optional } from "@nestjs/common";
 import { SchedulerRegistry } from "@nestjs/schedule";
 import { CronJob } from "cron";
+import { logger as winstonLogger } from "../common/logger";
 import { MetricsService, OracleTickOutcome } from "../metrics/metrics.service";
 import { HealthService } from "../health/health.service";
 import { OracleGateway } from "./oracle.gateway";
@@ -28,7 +29,7 @@ function pollIntervalMs(): number {
 
 @Injectable()
 export class OracleScheduler implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(OracleScheduler.name);
+  private readonly logger = winstonLogger;
   private polling = false;
   private consecutiveFailures = 0;
 
@@ -84,6 +85,8 @@ export class OracleScheduler implements OnModuleInit, OnModuleDestroy {
     const startedAt = Date.now();
     let outcome: "success" | "failure" = "success";
     let tickOutcome: OracleTickOutcome = "success";
+    let stage = "refreshPrices";
+    let readings: OracleReading[] = [];
 
     try {
       let result: unknown;
@@ -93,7 +96,8 @@ export class OracleScheduler implements OnModuleInit, OnModuleDestroy {
         tickOutcome = "provider_error";
         throw error;
       }
-      const readings = Array.isArray(result) ? (result as OracleReading[]) : [];
+      readings = Array.isArray(result) ? (result as OracleReading[]) : [];
+      stage = "processReading";
       const live = readings.filter((reading) => !reading.degraded);
       if (readings.length > 0 && live.length === 0) {
         tickOutcome = "provider_error";
@@ -112,16 +116,24 @@ export class OracleScheduler implements OnModuleInit, OnModuleDestroy {
       }
 
       // Hand readings to the API tier for the WebSocket feed and reads.
+      stage = "readingBus.publishAll";
       await this.readingBus.publishAll(readings);
       this.heartbeat?.beat(ORACLE_PIPELINE_STAGE);
       this.consecutiveFailures = 0;
     } catch (error) {
       outcome = "failure";
       this.consecutiveFailures++;
-      this.logger.error(
-        `Oracle refresh failed (consecutive failures: ${this.consecutiveFailures})`,
-        error instanceof Error ? error.stack : String(error),
-      );
+      const feedIds = readings
+        .map((reading) => reading.feedId ?? reading.coverageType)
+        .filter((feed): feed is string => Boolean(feed));
+      this.logger.error("Oracle tick failed", {
+        scope: ORACLE_PIPELINE_STAGE,
+        stage,
+        feedIds,
+        consecutiveFailures: this.consecutiveFailures,
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
     } finally {
       this.polling = false;
       this.metricsService?.recordSchedulerRun(
