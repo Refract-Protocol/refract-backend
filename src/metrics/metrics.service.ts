@@ -31,14 +31,27 @@ export const METRIC_HELP = {
 
 type Outcome = "success" | "failure";
 type OracleOutcome = Outcome | "mocked";
-export type OracleTickOutcome = "success" | "no_consensus" | "provider_error";
+/**
+ * Outcome of one oracle refresh tick.
+ * - `success`: readings were fetched and handed on.
+ * - `no_consensus`: readings came back but none carried consensus provenance.
+ * - `provider_error`: fetching readings failed, or every reading was degraded.
+ * - `failure`: any other error caught in the tick loop (processing, publishing, relaying).
+ * - `skipped`: the tick did no work (previous tick still running, or infrastructure not ready).
+ */
+export const ORACLE_TICK_OUTCOMES = ["success", "no_consensus", "provider_error", "failure", "skipped"] as const;
+export type OracleTickOutcome = (typeof ORACLE_TICK_OUTCOMES)[number];
 
 @Injectable()
 export class MetricsService implements RelayerMetricsSink {
   private readonly logger = new Logger(MetricsService.name);
   private readonly registry = new Registry();
 
-  constructor(@Optional() @Inject(PG_POOL) private readonly pool?: Pool) {}
+  constructor(@Optional() @Inject(PG_POOL) private readonly pool?: Pool) {
+    // Export every tick outcome at 0 from startup, so /metrics always carries
+    // the series and failure-rate alerts work before the first failing tick.
+    for (const outcome of ORACLE_TICK_OUTCOMES) this.oracleTicks.labels({ outcome }).inc(0);
+  }
   private readonly httpRequests = new Counter<"method" | "route" | "status_code">({
     name: "refract_http_requests_total",
     help: METRIC_HELP.refract_http_requests_total,
@@ -87,7 +100,7 @@ export class MetricsService implements RelayerMetricsSink {
   });
   private readonly oracleTicks = new Counter<"outcome">({
     name: "refract_oracle_ticks_total",
-    help: "Oracle refresh ticks completed, labeled by outcome.",
+    help: "Oracle refresh ticks, labeled by outcome (success, no_consensus, provider_error, failure, skipped).",
     labelNames: ["outcome"],
     registers: [this.registry],
   });

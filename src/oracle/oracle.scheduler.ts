@@ -78,6 +78,7 @@ export class OracleScheduler implements OnModuleInit, OnModuleDestroy {
   private async refresh(): Promise<void> {
     if (this.polling) {
       this.logger.warn("Skipping oracle poll because the previous round is still running");
+      this.metricsService?.recordOracleTick("skipped");
       return;
     }
     this.polling = true;
@@ -104,6 +105,7 @@ export class OracleScheduler implements OnModuleInit, OnModuleDestroy {
       const infrastructure = await this.healthService?.getInfrastructureReadiness();
       if (infrastructure && !infrastructure.ready) {
         this.logger.warn("Skipping oracle publications while required infrastructure is not ready");
+        tickOutcome = "skipped";
         return;
       }
 
@@ -117,6 +119,9 @@ export class OracleScheduler implements OnModuleInit, OnModuleDestroy {
       this.consecutiveFailures = 0;
     } catch (error) {
       outcome = "failure";
+      // Errors from fetching keep their provider_error outcome; anything else
+      // caught here (processing, publishing, relaying) is a tick failure.
+      if (tickOutcome !== "provider_error") tickOutcome = "failure";
       this.consecutiveFailures++;
       this.logger.error(
         `Oracle refresh failed (consecutive failures: ${this.consecutiveFailures})`,
