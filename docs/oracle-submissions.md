@@ -153,6 +153,91 @@ resubmit. It should not reuse the old one.
   stale, so the nonce no longer needs to be remembered. Expired rows are pruned
   on each insert.
 
+## Dead-letter queue
+
+Oracle readings that the backend cannot store are kept in a dead-letter queue
+instead of being dropped. The queue is the `oracle_dead_letters` table, created
+by `src/db/migrations/004_oracle_dead_letter_queue.sql`:
+
+```bash
+psql "$DATABASE_URL" -f src/db/migrations/004_oracle_dead_letter_queue.sql
+```
+
+The queue covers the `oracle_events` reading path
+(`OracleEventRepository`). It does not cover `POST /api/v1/oracle/submissions`:
+a submission that fails verification is rejected with an error code (see
+[Responses](#responses)) and is never queued.
+
+### When a reading is dead-lettered
+
+| `error_class` | Cause |
+|---|---|
+| `UnknownCoverageType` | In a batch write, the reading's coverage type does not map to a known `coverage_type`. The rest of the batch is still written. |
+| The error's class name, for example `DatabaseError` | The insert into `oracle_events` failed. For a single reading, that reading is queued. For a batch, the whole transaction rolls back and every reading in it that passed validation is queued. |
+
+Readings that the admission checks reject (see
+[Rejection reasons](#rejection-reasons-reading-pipeline-admission)) are not
+dead-lettered. Each row stores the raw `coverage_type`, the `source`, the
+`error_class` and `error_message`, the original reading as `payload`, and an
+`attempts` count.
+
+### Monitoring the backlog
+
+- `GET /health/detail` returns `deadLetterQueueDepth` (the count of rows not
+  yet replayed, or `-1` when the database is unreachable). It adds a warning
+  once the depth exceeds `ORACLE_DEAD_LETTER_WARN_THRESHOLD` (default 50).
+- `/metrics` exports the same count as `refract_oracle_dead_letter_queue_depth`.
+  See the [alert runbook metrics reference](./oracle-alert-runbook.md#metrics-reference).
+
+### Replaying dead letters
+
+Fix the cause first, for example a database outage or a missing coverage type
+mapping. Then replay with `scripts/replay-oracle-dead-letters.ts`. It needs
+`DATABASE_URL`.
+
+```bash
+# Rows waiting for replay
+npx ts-node scripts/replay-oracle-dead-letters.ts depth
+
+# Replay pending rows in id order (default --limit 100)
+npx ts-node scripts/replay-oracle-dead-letters.ts replay --limit 500
+
+# Replay one row by id
+npx ts-node scripts/replay-oracle-dead-letters.ts replay --id 42
+
+# Delete rows replayed more than --days ago (default 30)
+npx ts-node scripts/replay-oracle-dead-letters.ts purge --days 30
+```
+
+The script has no `--help`. An unknown command exits `1` with
+`Unknown command "<command>" (expected depth | replay | purge)`.
+
+Replay sends each row through the `oracle_events` insert path, one row per
+transaction, with the row locked while it is replayed. Each row ends in one of
+these outcomes:
+
+| Outcome | Meaning | Row afterwards |
+|---|---|---|
+| `inserted` | The reading was written to `oracle_events`, tagged with `replayed_from_dead_letter_id`. | Marked replayed (`replayed_at`, `replay_outcome`). |
+| `duplicate` | `oracle_events` already has a reading for the same coverage type, source and `recorded_at`. Nothing is overwritten. | Marked replayed. |
+| `rejected` | The payload is missing or the coverage type still does not map. | Stays pending. `attempts` goes up and `error_class` becomes `PayloadMissing` or `UnknownCoverageType`. |
+| `failed` (batch replay only) | The replay threw, for example on a database error. The script logs it and continues with the next row. | Stays pending. |
+
+A replayed row is never replayed again, so running the script twice does not
+insert twice. The script prints the outcome counts and a summary line:
+
+```
+Replay summary: succeeded=<inserted + duplicate> failed=<failed>
+```
+
+It exits `1` if any row failed (or, with `--id`, if that row was not
+replayed), so a wrapper can branch on the exit status.
+
+A replayed reading gets the row's `window_start` as its `recorded_at`. That is
+the time the reading was dead-lettered, not when it was first observed. The
+non-null `replayed_from_dead_letter_id` column tells replayed readings apart
+from first-pass readings.
+
 ## Security notes
 
 - The signature is the only authentication. Keep provider private keys out of

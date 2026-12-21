@@ -128,6 +128,7 @@ These are the metrics `MetricsService` exports (`src/metrics/metrics.service.ts`
 | `refract_oracle_stage_duration_seconds` | histogram | `feed`, `stage` | Per pipeline stage. |
 | `refract_oracle_deadline_breaches_total` | counter | `feed`, `stage` | Stage deadline missed. |
 | `refract_oracle_deadline_overrun_seconds` | histogram | `feed`, `stage` | How far past the deadline a stage ran. |
+| `refract_oracle_dead_letter_queue_depth` | gauge | none | Oracle readings in `oracle_dead_letters` awaiting replay. Re-queried on every scrape. Alert when it stays above zero, and see [Dead-letter queue](./oracle-submissions.md#dead-letter-queue) for the replay steps. |
 
 Labels are bounded: `feed`, `stage`, `source`, and `coverage_type` are fixed
 identifiers. Raw source URLs and flight numbers are never used as labels.
