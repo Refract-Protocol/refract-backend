@@ -7,7 +7,7 @@ import {
   loadOracleConfig,
   parseOracleConfig,
 } from "./oracle-feed-config";
-import { independentSourceCount, validateOracleConfig } from "./oracle-config.validator";
+import { formatReport, independentSourceCount, validateOracleConfig } from "./oracle-config.validator";
 import { OracleConfigInvalidError, assertOracleConfigAtStartup } from "./oracle-config.startup";
 import { runOracleConfigLint } from "./oracle-config-lint.cli";
 import { resolveFeeds } from "./oracle-feed-config";
@@ -222,6 +222,16 @@ describe("loadOracleConfig", () => {
   });
 });
 
+function captureStartupError(env: NodeJS.ProcessEnv): OracleConfigInvalidError {
+  try {
+    assertOracleConfigAtStartup(env);
+  } catch (error) {
+    if (error instanceof OracleConfigInvalidError) return error;
+    throw error;
+  }
+  throw new Error("expected assertOracleConfigAtStartup to throw");
+}
+
 describe("assertOracleConfigAtStartup", () => {
   it("returns the validated config and logs the summary", () => {
     const logger = { log: jest.fn(), warn: jest.fn() };
@@ -242,8 +252,49 @@ describe("assertOracleConfigAtStartup", () => {
     const bad = JSON.stringify(config({ quorum: { minSources: 9 } }));
     expect(() => assertOracleConfigAtStartup({ ORACLE_FEEDS_JSON: bad })).toThrow(/feed "depeg"/);
     expect(() => assertOracleConfigAtStartup({ ORACLE_FEEDS_JSON: bad })).toThrow(
-      /field QUORUM_EXCEEDS_INDEPENDENT_SOURCES/
+      /feeds\[0\] feed "depeg", field quorum\.minSources \(QUORUM_EXCEEDS_INDEPENDENT_SOURCES\)/
     );
+  });
+
+  it("names only the bad entry, by index, id and field, when one of several feeds is invalid", () => {
+    const good = config().feeds[0];
+    const cfg: OracleConfigFile = {
+      ...config(),
+      feeds: [
+        good,
+        { ...good, id: "crash", coverageType: "MarketCrash", pollIntervalMs: 10 },
+        { ...good, id: "liq", coverageType: "LiquidationShield" },
+      ],
+    };
+    const error = captureStartupError({ ORACLE_FEEDS_JSON: JSON.stringify(cfg) });
+    const headline = error.message.split("\n")[0];
+    expect(headline).toContain('feeds[1] feed "crash", field pollIntervalMs (POLL_INTERVAL_TOO_SHORT)');
+    expect(headline).not.toContain('"depeg"');
+    expect(headline).not.toContain('"liq"');
+    expect(error.report?.errors).toEqual([
+      expect.objectContaining({ feed: "crash", index: 1, field: "pollIntervalMs", code: "POLL_INTERVAL_TOO_SHORT" }),
+    ]);
+  });
+
+  it("falls back to the array index when the bad feed has no id", () => {
+    // The schema parse rejects an empty id before startup validation runs, so check the validator directly.
+    const report = validateOracleConfig(config({ id: "", pollIntervalMs: 10 }), { network: "testnet" });
+    expect(report.errors).toEqual([
+      expect.objectContaining({ feed: "feeds[0]", index: 0, field: "pollIntervalMs", code: "POLL_INTERVAL_TOO_SHORT" }),
+    ]);
+    expect(formatReport(report, "test")).toContain("POLL_INTERVAL_TOO_SHORT [feeds[0], field pollIntervalMs]");
+  });
+
+  it("points source-level errors at the failing source entry", () => {
+    const bad = config({
+      sources: [
+        { id: "a", adapter: "coingecko", operator: "coingecko" },
+        { id: "b", adapter: "no-such-adapter", operator: "stellar-dex" },
+        { id: "c", adapter: "defillama", operator: "defillama" },
+      ],
+    });
+    const error = captureStartupError({ ORACLE_FEEDS_JSON: JSON.stringify(bad) });
+    expect(error.message).toContain('feeds[0] feed "depeg", field sources[1].adapter (UNKNOWN_ADAPTER)');
   });
 
   it("warns and continues on invalid feeds in sandbox mode", () => {

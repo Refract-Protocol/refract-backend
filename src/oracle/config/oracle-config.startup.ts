@@ -1,6 +1,8 @@
 import { LoadedOracleConfig, loadOracleConfig } from "./oracle-feed-config";
 import {
+  OracleConfigIssue,
   OracleConfigReport,
+  describeIssueLocation,
   formatReport,
   primeOracleConfigCache,
   validateOracleConfig,
@@ -22,6 +24,11 @@ export interface StartupLogger {
 
 export interface ValidatedOracleConfig extends LoadedOracleConfig {
   report: OracleConfigReport;
+}
+
+/** One line per failing entry, e.g. `feeds[0] feed "depeg", field quorum.minSources (QUORUM_EXCEEDS_INDEPENDENT_SOURCES)`. */
+function describeFailures(issues: readonly OracleConfigIssue[]): string {
+  return issues.map((issue) => `${describeIssueLocation(issue)} (${issue.code})`).join("; ");
 }
 
 const truthy = (value: string | undefined): boolean =>
@@ -57,14 +64,14 @@ export function assertOracleConfigAtStartup(
 
   if (report.errors.length > 0 && !sandbox) {
     throw new OracleConfigInvalidError(
-      `Refusing to start: oracle feed config is invalid (feed "${report.errors[0].feed}", field ${report.errors[0].code}).\n${summary}`,
+      `Refusing to start: oracle feed config is invalid: ${describeFailures(report.errors)}.\n${summary}`,
       report
     );
   }
 
   if (strict && report.warnings.length > 0) {
     throw new OracleConfigInvalidError(
-      `Refusing to start: oracle feed config is invalid (ORACLE_CONFIG_STRICT treats warnings as errors).\n${summary}`,
+      `Refusing to start: oracle feed config is invalid (ORACLE_CONFIG_STRICT treats warnings as errors): ${describeFailures(report.warnings)}.\n${summary}`,
       report
     );
   }
