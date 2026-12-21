@@ -35,9 +35,17 @@ const BOND_ON_RESOLUTION: Partial<Record<DisputeStatus, Exclude<BondStatus, "pos
 
 const DEFAULT_WINDOW_HOURS = 72;
 const UNIQUE_VIOLATION = "23505";
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Matches the free-text limit DisputeController already enforces (reason/note); re-checked here since this service is exported for reuse beyond that controller. */
 const MAX_FREE_TEXT_LENGTH = 2000;
+
+/** Transitions that resolve a dispute. Each must carry a reason the claimant can be given. */
+const RESOLVING: ReadonlySet<DisputeStatus> = new Set<DisputeStatus>(["upheld", "reversed", "withdrawn"]);
+
+/** True for undefined, null, "" and whitespace-only strings. */
+function isBlank(value: string | undefined | null): boolean {
+  return value === undefined || value === null || value.trim() === "";
+}
 
 export interface DisputeRecord {
   id: string;
@@ -150,6 +158,9 @@ export class DisputeService implements OnApplicationBootstrap {
   }
 
   async open(input: OpenDisputeInput): Promise<DisputeRecord> {
+    if (isBlank(input.reason)) {
+      throw new BadRequestException("reason must not be empty");
+    }
     if (input.reason.length > MAX_FREE_TEXT_LENGTH) {
       throw new BadRequestException(`reason must not exceed ${MAX_FREE_TEXT_LENGTH} characters`);
     }
@@ -208,6 +219,10 @@ export class DisputeService implements OnApplicationBootstrap {
     this.assertUuid(id);
     if (input.note !== undefined && input.note.length > MAX_FREE_TEXT_LENGTH) {
       throw new BadRequestException(`note must not exceed ${MAX_FREE_TEXT_LENGTH} characters`);
+    }
+    // Checked before the transaction so a rejected resolution never changes state.
+    if (RESOLVING.has(input.to) && isBlank(input.note)) {
+      throw new BadRequestException(`note is required to resolve a dispute as ${input.to} and must not be empty`);
     }
     await this.inTransaction(async (client) => {
       const row = (
