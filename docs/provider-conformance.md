@@ -53,6 +53,41 @@ submissions.
 A check passes only if it passes for every submission. The report lists the
 first failure detail for each failing check.
 
+## Testing against the sandbox
+
+You can exercise a provider without live credentials, a relayer key, Postgres
+or Redis. Two flags have similar names:
+
+| Flag | What it does |
+|---|---|
+| `ORACLE_SANDBOX_MODE=true` | Mounts the provider sandbox API at `/sandbox/oracle/*`. This is the one that receives your readings |
+| `SANDBOX_MODE=true` | Runs the rest of the backend on in-memory/mocked services, so it needs no Postgres or Redis |
+
+Set both to run the sandbox from a fresh clone:
+
+```bash
+SANDBOX_MODE=true ORACLE_SANDBOX_MODE=true STELLAR_NETWORK=testnet npm run dev
+```
+
+Then follow the [walkthrough](./oracle-provider-sandbox.md#walkthrough) to
+register a key, submit a signed reading and inspect the result. A decision
+needs three agreeing providers by default. To see one with a single key, add
+`ORACLE_SANDBOX_MIN_PROVIDERS=1`.
+
+The sandbox receives signed readings over HTTP. It does not call your
+`ProviderAdapter`, and it is not a source in
+`src/oracle/adapters/source-registry.ts`. Check the adapter itself with
+[`runConformance`](#running-the-checks).
+
+### Where the fixtures live
+
+| Path | Contents |
+|---|---|
+| `src/oracle/sandbox/oracle-sandbox.config.ts` | Feed names the sandbox accepts (`SANDBOX_FEEDS`) and the tolerance for each |
+| `src/oracle/sandbox/oracle-sandbox.service.spec.ts` | Example providers and signed readings, generated in `setup()`. The sandbox has no static fixture files |
+| `test/fixtures/oracle/` | Recorded provider data for the offline replay harness |
+| `test/oracle/replay/scenarios/` | Fault scenarios (outage, clock skew, malformed payload) replayed over that data. See the [replay README](../test/oracle/replay/README.md) |
+
 ## Sandbox sign-reading harness
 
 `scripts/sandbox-sign-reading.ts` produces the signed payloads that the
