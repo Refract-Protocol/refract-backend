@@ -125,6 +125,12 @@ into the main service path is still incomplete (see the snapshot caveat in §1).
 - **Staged rollout and staking:** a feed moves through stages before it can
   trigger payouts. Not designed in code yet.
 
+**Source weights:** a source with weight `0` is disabled. Consensus skips its
+readings, so they count toward neither the minimum source count, the total
+weight, nor the median; the source is only listed in the decision's
+`disabledSources`. The feed config validator likewise leaves it out of the
+independent source count.
+
 Until corroboration is wired, `single_source` is the only live mode, and
 `LiquidationShield` and `FlightDelay` must remain mocked and not be offered as
 live coverage.

@@ -10,6 +10,7 @@ import {
   meetsQuorum,
   validateConsensusPolicy,
 } from "./consensus";
+import { FIXTURE_NOW, observation, zeroWeightObservation } from "./testing/observations";
 
 const NOW = 1_800_000_000_000;
 
@@ -174,5 +175,38 @@ describe("evaluateConsensus", () => {
     expect(d2.decisionId).toBe(d1.decisionId);
     const d3 = evaluateConsensus(xs, policy, NOW + 1);
     expect(d3.decisionId).not.toBe(d1.decisionId);
+  });
+});
+
+describe("evaluateConsensus with zero-weight sources", () => {
+  it("does not count a zero-weight source toward the minimum source count", () => {
+    const d = evaluateConsensus([observation("a", 1), zeroWeightObservation("off", 1)], policy, FIXTURE_NOW);
+    expect(d.status).toBe("insufficient_sources");
+    expect(d.agreeingSources).toEqual(["a"]);
+    expect(d.disabledSources).toEqual(["off"]);
+  });
+
+  it("gives the same outcome as if the zero-weight source had not reported", () => {
+    const enabled = [observation("a", 1), observation("b", 1.001), observation("c", 1.002)];
+    const { decisionId: _with, ...withDisabled } = evaluateConsensus(
+      [...enabled, zeroWeightObservation("off", 50), zeroWeightObservation("off-stale", 1, { observedAt: 0 })],
+      policy,
+      FIXTURE_NOW
+    );
+    const { decisionId: _without, ...without } = evaluateConsensus(enabled, policy, FIXTURE_NOW);
+    expect(withDisabled).toEqual({ ...without, disabledSources: ["off", "off-stale"] });
+    expect(withDisabled.trustTier).toBe(TrustTier.Unanimous);
+  });
+
+  it("has no valid sources when every source is zero-weight", () => {
+    const d = evaluateConsensus([zeroWeightObservation("a", 1), zeroWeightObservation("b", 1)], policy, FIXTURE_NOW);
+    expect(d.status).toBe("no_valid_sources");
+    expect(d.totalWeight).toBe(0);
+  });
+
+  it("still invalidates a source that reports both a zero and a positive weight", () => {
+    const d = evaluateConsensus([observation("a", 1), zeroWeightObservation("a", 1)], policy, FIXTURE_NOW);
+    expect(d.invalidSources).toEqual(["a"]);
+    expect(d.disabledSources).toEqual([]);
   });
 });

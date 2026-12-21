@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { CoverageTypeName } from "../../common/coverage-type.map";
+import { refineUniqueFeedIds } from "../../feeds/feed-definition.schema";
 
 /**
  * Schema and loader for the oracle feed / quorum config.
@@ -37,6 +38,7 @@ const sourceSchema = z
     operator: z.string().min(1).optional(),
     params: z.record(z.string()).optional(),
     enabled: z.boolean().optional(),
+    /** Voting weight for `weighted_quorum`. In every trust mode, 0 disables the source. */
     weight: z.number().optional(),
   })
   .strict();
@@ -110,7 +112,7 @@ export const oracleConfigSchema = z
       })
       .strict()
       .optional(),
-    feeds: z.array(feedSchema),
+    feeds: z.array(feedSchema).superRefine(refineUniqueFeedIds),
   })
   .strict()
   .superRefine(checkTopLevelKeys);
@@ -165,7 +167,7 @@ export function resolveFeeds(config: OracleConfigFile, env: NodeJS.ProcessEnv = 
     sources: feed.sources.map((source) => ({
       ...source,
       operator: source.operator ?? source.adapter,
-      enabled: source.enabled ?? true,
+      enabled: (source.enabled ?? true) && source.weight !== 0,
     })),
   }));
 }
