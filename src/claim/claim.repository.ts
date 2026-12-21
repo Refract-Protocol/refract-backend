@@ -434,18 +434,22 @@ export class ClaimRepository {
   /**
    * Single-query aggregate for the public stats summary. Counts settled claims
    * and sums their payouts in the database so the endpoint does not load rows.
+   *
+   * The payout sum is cast to text in SQL and returned verbatim: base-unit
+   * totals can exceed Number.MAX_SAFE_INTEGER, so it must never round-trip
+   * through a JS number.
    */
   async getClaimStats(): Promise<ClaimStatsAggregate> {
-    const rows = await this.db.query<ClaimStatsAggregateRow>(
+    const result = await this.db.query<ClaimStatsAggregateRow>(
       `SELECT
          COUNT(*) FILTER (WHERE status = 'settled') AS processed_claims,
-         COALESCE(SUM(payout_amount) FILTER (WHERE status = 'settled'), 0) AS total_payout
+         COALESCE(SUM(payout_amount) FILTER (WHERE status = 'settled'), 0)::text AS total_payout
        FROM claims`,
     );
-    const row = rows.rows[0];
+    const row = result.rows[0];
     return {
       processedClaims: toNumber(row?.processed_claims),
-      totalPayout: toNumber(row?.total_payout).toString(),
+      totalPayout: toDecimalString(row?.total_payout),
     };
   }
 
@@ -491,6 +495,17 @@ function toNumber(value: string | number | null | undefined): number {
   // Aggregates over an empty result set (e.g. AVG with no rows) surface as
   // NaN; report them as 0 so callers never see NaN in a stats response.
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function toDecimalString(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return '0';
+  }
+  const text = String(value).trim();
+  // SUM over an integer column is integral; strip a trailing ".0..." if the
+  // column type ever yields one, and fall back to 0 for anything unexpected.
+  const integral = text.replace(/\.0+$/, '');
+  return /^-?\d+$/.test(integral) ? integral : '0';
 }
 
 function toNullableNumber(value: string | number | null | undefined): number | null {
