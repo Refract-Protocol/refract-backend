@@ -17,6 +17,46 @@ export interface CommunityApiKeyRecord {
   createdAt: string;
 }
 
+/**
+ * Ops bearer-token header contract, shared by `OpsTokenGuard` and
+ * `OpsAuthGuard`. Callers must send exactly `Authorization: Bearer <token>`:
+ * the scheme is case-sensitive, separated by a single space, and the token may
+ * not contain whitespace. Anything else is treated as a missing token.
+ */
+export const OPS_AUTH_HEADER = "authorization";
+export const OPS_AUTH_SCHEME = "Bearer";
+
+/** Machine-readable codes returned in the body of ops auth rejections. */
+export const OPS_AUTH_ERROR_CODES = {
+  /** OPS_API_TOKEN is unset: the guard fails closed with 503. */
+  notConfigured: "OPS_AUTH_NOT_CONFIGURED",
+  /** Header missing or not in the documented `Bearer <token>` form: 401. */
+  required: "OPS_AUTH_REQUIRED",
+  /** Well-formed header carrying a token that does not match: 401. */
+  invalid: "OPS_AUTH_INVALID",
+} as const;
+
+const OPS_BEARER_PATTERN = new RegExp(`^${OPS_AUTH_SCHEME} ([^\\s]+)$`);
+
+/**
+ * Returns the bearer token from the ops auth header, or null when the header
+ * is absent, repeated, or not in the exact documented form.
+ */
+export function extractOpsBearerToken(
+  headers: Record<string, string | string[] | undefined> | undefined,
+): string | null {
+  const value = headers?.[OPS_AUTH_HEADER];
+  if (typeof value !== "string") return null;
+  const match = OPS_BEARER_PATTERN.exec(value);
+  return match ? match[1] : null;
+}
+
+export function constantTimeEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 export function AdminOnly(): MethodDecorator & ClassDecorator {
   return SetMetadata(ADMIN_ONLY_METADATA, true);
 }
