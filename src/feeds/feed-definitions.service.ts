@@ -26,34 +26,50 @@ export interface FeedDefinitionRecord {
   changedAt: string;
 }
 
-const DEFAULT_RELOAD_INTERVAL_MS = 15_000;
 const UNIQUE_VIOLATION = "23505";
 
 /**
- * Cache key + TTL for the active feed list.
- *
- * TTL is 15 s (one reload interval), so a stale entry can never outlive a feed
- * change by more than one oracle tick. Write paths (create/update/disable) and
- * startup invalidate the key immediately, so in practice the TTL only bounds
- * staleness for changes made by another instance.
+ * Cache key + TTL for the active feed list in the shared cache. Startup and
+ * every write path delete the key, so other readers of the shared cache never
+ * serve a feed list older than this instance's own writes.
  */
 export const ACTIVE_FEEDS_CACHE_KEY = "feeds:active";
 export const ACTIVE_FEEDS_TTL_SECONDS = 15;
 
+/** Thrown when stored feed definitions fail validation while (re)loading. */
+export class FeedDefinitionsInvalidError extends Error {
+  constructor(
+    message: string,
+    readonly invalidFeedKeys: string[] = [],
+  ) {
+    super(message);
+    this.name = "FeedDefinitionsInvalidError";
+  }
+}
+
+const truthy = (value: string | undefined): boolean =>
+  ["1", "true", "yes", "on"].includes((value ?? "").trim().toLowerCase());
+
 /**
  * Source of truth for oracle feed definitions is the append-only
- * `oracle_feed_definitions` table. This service writes new versions, serves
- * admin reads from the database, and keeps an in-process copy of the latest
- * version of every feed for the monitor.
+ * `oracle_feed_definitions` table. This service writes new versions and keeps
+ * an in-memory copy of the latest version of every feed.
  *
- * The monitor's copy is refreshed every FEED_DEFINITIONS_RELOAD_MS (default
- * 15 s), so a policy change reaches every instance within one interval. Writes
- * on this instance refresh immediately.
+ * The copy is loaded once at startup (`onModuleInit`) and served from memory
+ * by the feeds controller and the monitor, so a request never pays a storage
+ * read. It changes only when:
+ *  - this instance writes a feed (the written version replaces the cached one), or
+ *  - something calls `refresh()` explicitly (tests, admin actions).
+ *
+ * Startup fails loudly when the stored definitions are invalid or cannot be
+ * read, like `assertOracleConfigAtStartup`; `SANDBOX_MODE=true` downgrades
+ * that to a warning. Instances that need to pick up writes made by other
+ * instances can opt into a periodic `refresh()` by setting
+ * `FEED_DEFINITIONS_RELOAD_MS`.
  */
 @Injectable()
 export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(FeedDefinitionsService.name);
-  private readonly reloadIntervalMs = Number(process.env.FEED_DEFINITIONS_RELOAD_MS) || DEFAULT_RELOAD_INTERVAL_MS;
   private cache = new Map<string, FeedDefinitionRecord>();
   private reloadTimer?: NodeJS.Timeout;
 
@@ -64,13 +80,50 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     await this.invalidateActiveCache();
-    await this.safeRefresh();
-    this.reloadTimer = setInterval(() => void this.safeRefresh(), this.reloadIntervalMs);
-    this.reloadTimer.unref();
+    try {
+      await this.refresh();
+    } catch (err) {
+      if (!truthy(process.env.SANDBOX_MODE)) throw err;
+      this.logger.warn(`SANDBOX_MODE: continuing without feed definitions: ${(err as Error).message}`);
+    }
+
+    const reloadMs = Number(process.env.FEED_DEFINITIONS_RELOAD_MS);
+    if (Number.isFinite(reloadMs) && reloadMs > 0) {
+      this.reloadTimer = setInterval(() => void this.safeRefresh(), reloadMs);
+      this.reloadTimer.unref();
+    }
   }
 
   onModuleDestroy(): void {
     clearInterval(this.reloadTimer);
+  }
+
+  /**
+   * Reloads the latest version of every feed from storage and replaces the
+   * in-memory copy. Throws {@link FeedDefinitionsInvalidError} if any stored
+   * definition is invalid; the previous copy is kept in that case.
+   */
+  async refresh(): Promise<FeedDefinitionRecord[]> {
+    const result = await this.db.query<FeedRow>(
+      `SELECT DISTINCT ON (feed_key)
+              feed_key, version, definition, previous_definition, change_type, changed_by, changed_at
+         FROM oracle_feed_definitions
+        ORDER BY feed_key, version DESC`,
+    );
+    const records = result.rows.map(toRecord);
+
+    const invalid = records.filter((record) => !feedDefinitionSchema.safeParse(record.definition).success);
+    if (invalid.length > 0) {
+      const keys = invalid.map((record) => `${record.feedKey}@v${record.version}`);
+      throw new FeedDefinitionsInvalidError(
+        `Refusing to load feed definitions: ${invalid.length} stored definition(s) are invalid (${keys.join(", ")}).`,
+        invalid.map((record) => record.feedKey),
+      );
+    }
+
+    this.cache = new Map(records.map((record) => [record.feedKey, record]));
+    this.logger.log(`Loaded ${records.length} feed definition(s)`);
+    return [...this.cache.values()];
   }
 
   /** Latest version of every feed that is enabled. Used by the monitor. */
@@ -82,12 +135,7 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
     return this.cache.get(feedKey);
   }
 
-  /**
-   * Served from the in-process cache (same one the monitor reads), not a
-   * fresh query — the set of feeds changes rarely, and every write already
-   * calls `safeRefresh()` before returning, so the cache is never more than
-   * one `FEED_DEFINITIONS_RELOAD_MS` interval behind this instance's own writes.
-   */
+  /** Served from memory; never reads storage. See `refresh()` to reload. */
   async listLatest(): Promise<FeedDefinitionRecord[]> {
     return [...this.cache.values()];
   }
@@ -141,7 +189,7 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
     const { feedKey, ...definition } = input;
     const record = await this.insertVersion(feedKey, 1, definition, null, "create", actor);
     await this.invalidateActiveCache();
-    await this.safeRefresh();
+    this.cache.set(record.feedKey, record);
     return record;
   }
 
@@ -176,7 +224,7 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
       actor,
     );
     await this.invalidateActiveCache();
-    await this.safeRefresh();
+    this.cache.set(record.feedKey, record);
     return record;
   }
 
@@ -214,11 +262,18 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
 
   private async safeRefresh(): Promise<void> {
     try {
-      const records = await this.listLatest();
-      this.cache = new Map(records.map((record) => [record.feedKey, record]));
+      await this.refresh();
     } catch (err) {
       // Keep serving the last good snapshot; the next interval retries.
       this.logger.warn(`Feed definition reload failed: ${(err as Error).message}`);
+    }
+  }
+
+  private async invalidateActiveCache(): Promise<void> {
+    try {
+      await this.cacheService.del(ACTIVE_FEEDS_CACHE_KEY);
+    } catch (err) {
+      this.logger.warn(`Could not invalidate ${ACTIVE_FEEDS_CACHE_KEY}: ${(err as Error).message}`);
     }
   }
 }

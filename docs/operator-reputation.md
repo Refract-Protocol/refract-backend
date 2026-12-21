@@ -58,6 +58,50 @@ exist.
 | `key_disabled` | The credential has `disabled: true`. |
 | `key_expired` | The credential's `expiresAt` is in the past. |
 
+### Oracle admin API routes
+
+The operator credentials above authenticate the oracle control plane in
+`src/oracle/admin/oracle-admin.controller.ts`. Every route is under
+`/api/v1/oracle/admin`, goes through `OracleOperatorGuard`
+(`src/oracle/admin/oracle-operator.guard.ts`), and is written to the audit
+trail under the listed action name. There are no reputation-specific admin
+routes: scores are computed by `src/oracle/reputation.ts` and are not exposed
+or adjustable over HTTP.
+
+| Method | Path | Permission | Audit action | Body |
+|--------|------|------------|--------------|------|
+| `GET` | `/whoami` | `feeds:read` | `operator.whoami` | none |
+| `GET` | `/feeds` | `feeds:read` | `feeds.list` | none |
+| `GET` | `/feeds/:feedId` | `feeds:read` | `feeds.get` | none |
+| `PUT` | `/feeds/:feedId` | `feeds:write` | `feeds.upsert` | Feed definition (oracle feed config format), optional `expectedRevision` |
+| `DELETE` | `/feeds/:feedId?expectedRevision=<n>` | `feeds:write` | `feeds.delete` | none |
+| `PUT` | `/feeds/:feedId/quorum` | `quorum:write` | `quorum.update` | `{ "minSources": int, "trustMode"?: string, "maxDeviationBps"?: int, "expectedRevision"?: int }` |
+| `POST` | `/feeds/:feedId/pause` | `feeds:pause` | `feeds.pause` | `{ "reason": string }` |
+| `POST` | `/feeds/:feedId/resume` | `feeds:pause` | `feeds.resume` | `{ "reason"?: string }` |
+| `PUT` | `/feeds/:feedId/sources/:sourceId/quarantine` | `quarantine:override` | `quarantine.override` | `{ "action": "quarantine" \| "release", "reason": string, "expiresAt"?: ISO-8601 }` |
+| `DELETE` | `/feeds/:feedId/sources/:sourceId/quarantine` | `quarantine:override` | `quarantine.clear` | none (`204`) |
+| `PUT` | `/feeds/:feedId/override` | `manual:override` | `manual_override.set` | `{ "value": number, "reason": string, "expiresAt": ISO-8601 }` (at most 24 h ahead) |
+| `DELETE` | `/feeds/:feedId/override` | `manual:override` | `manual_override.clear` | none (`204`) |
+| `GET` | `/bootstrap?feedId=<id>` | `feeds:read` | `bootstrap.list` | none |
+| `POST` | `/feeds/:feedId/sources/:sourceId/bootstrap` | `bootstrap:run` | `bootstrap.run` | `{ "force"?: boolean }` |
+| `GET` | `/audit?limit=<1–1000>` | `audit:read` | `audit.list` | none |
+
+`reason` is 3–500 characters. Bodies are strict, so unknown fields return
+`400`. A stale `expectedRevision` returns `409`, and a change that fails oracle
+config validation returns `422` with the validator issues.
+
+Example: confirm which key you are using, then pause a feed.
+
+```bash
+curl "$API/api/v1/oracle/admin/whoami" \
+  -H "Authorization: Bearer <keyId>.<secret>"
+
+curl -X POST "$API/api/v1/oracle/admin/feeds/<feedId>/pause" \
+  -H "Authorization: Bearer <keyId>.<secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"reason": "INC-123: source outage"}'
+```
+
 ## Inputs
 
 Scoring is a pure function of an operator's history and a clock value `now` supplied by the caller. Nothing reads the system clock, so the same history and `now` always produce the same score.
