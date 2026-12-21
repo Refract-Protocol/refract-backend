@@ -41,20 +41,77 @@ Each feed also has an absolute tolerance floor (for example 0.5 percentage
 points for `MarketCrash`), so feeds whose value sits near zero still
 corroborate. `GET /sandbox/oracle` returns the policy that is in effect.
 
-## Signing
+## Signing with `scripts/sandbox-sign-reading.ts`
 
 Providers sign with a Stellar ed25519 keypair. The provider id is the public
-key (`G…`). Signatures are base64 over the UTF-8 bytes of these messages,
-with lines joined by `\n`:
+key (`G…`). Don't sign payloads by hand. Use
+`scripts/sandbox-sign-reading.ts`, which builds the canonical message, signs
+it for the `sandbox` domain and prints a request body ready to pipe into
+`curl`.
+
+The script reads the provider's secret key from `PROVIDER_SECRET` and accepts
+exactly two commands. It takes no flags.
+
+| Command | Arguments | Output (one line of JSON on stdout) |
+|---|---|---|
+| `register` | `<name>` (defaults to `sandbox provider`) | Body for `POST /sandbox/oracle/providers` |
+| `reading` | `<feed> <decimal value>` | Body for `POST /sandbox/oracle/readings` |
+
+`<feed>` must be one of the sandbox feeds: `StablecoinDepeg`, `MarketCrash`,
+`LiquidationShield`, `SmartContractRisk` or `FlightDelay`. The script doesn't
+check the feed name. An unknown feed is rejected by the API as `unknown_feed`.
+
+### Register a provider
+
+```bash
+export PROVIDER_SECRET=S...   # a throwaway testnet key
+npx ts-node scripts/sandbox-sign-reading.ts register "Acme Feeds"
+```
+
+```json
+{"providerId":"GAA27I2C…MGLO","name":"Acme Feeds","signature":"LAA+FRrE…218Cw=="}
+```
+
+### Sign a reading
+
+```bash
+npx ts-node scripts/sandbox-sign-reading.ts reading StablecoinDepeg 0.9998
+```
+
+```json
+{"feed":"StablecoinDepeg","value":"0.9998","observedAt":"2026-12-21T15:57:48.703Z","nonce":"774e717f7c9936e76b2fe55c","providerId":"GAA27I2C…MGLO","signature":"k9bhmRcs…NR2BQ=="}
+```
+
+The script fills in `observedAt` with the current time and `nonce` with 24
+random hex characters. Every run therefore produces a fresh, non-replayed
+submission. Because `observedAt` is set when the script runs, submit the
+output straight away (or pipe it, as below). Otherwise the reading goes
+`stale` once it falls outside `ORACLE_SANDBOX_WINDOW_MS`.
+
+### Errors
+
+The script prints these to stderr and exits with status `1`:
+
+| Message | Cause |
+|---|---|
+| `Set PROVIDER_SECRET to the provider's Stellar secret key (S...)` | `PROVIDER_SECRET` is unset or empty |
+| `usage: reading <feed> <decimal value>` | `reading` was called without both arguments |
+| `usage: register <name> \| reading <feed> <value>` | Missing or unknown command |
+
+### What gets signed
+
+You need this section only if you are writing your own client in another
+language. The script signs the UTF-8 bytes of these messages, lines joined by
+`\n`, and base64-encodes the signature:
 
 ```
 refract-oracle-reading:v1
 sandbox
 <providerId>
 <feed>
-<value>          # decimal string, e.g. 0.9998 or -30.12
-<observedAt>     # ISO-8601
-<nonce>          # 8-128 chars [A-Za-z0-9_-], never reused
+<value>
+<observedAt>
+<nonce>
 ```
 
 ```
@@ -64,10 +121,15 @@ sandbox
 <name>
 ```
 
-The second line is the deployment domain. A signature made for the sandbox
-therefore never verifies on a production deployment.
+- `value` is a decimal string, for example `0.9998` or `-30.12`.
+- `observedAt` is an ISO-8601 timestamp.
+- `nonce` is 8–128 characters from `[A-Za-z0-9_-]`, never reused by the same provider.
 
-`scripts/sandbox-sign-reading.ts` produces both payloads.
+The second line is the deployment domain. A signature made for the sandbox
+therefore never verifies on a production deployment. The reference
+implementations are `signReading` and `canonicalReadingMessage` in
+`src/oracle/sandbox/provider-submission.ts`, and `registrationMessage` in
+`src/oracle/sandbox/oracle-sandbox.service.ts`.
 
 ## Walkthrough
 
