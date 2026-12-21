@@ -10,21 +10,88 @@ import { Pool } from "pg";
 import { MutationAction, OperatorControls } from "../src/oracle/operator-controls";
 import { CliUsageError, EXIT_REMOTE_ERROR, EXIT_USAGE_ERROR } from "../src/common/cli-exit-codes";
 
-const USAGE = `Usage: operator-cli <command> [args] [flags]
+interface UsageEntry {
+  /** Command, argument or flag as typed, e.g. `readings <feed> [--limit N]`. */
+  term: string;
+  /** One-line description. */
+  description: string;
+}
 
-Read-only:
-  feeds                         List feeds with pause state and health
-  readings <feed> [--limit N]   Recent readings grouped by source
-  decisions [--limit N]         Recent claim decisions with evidence links
-  audit [--limit N]             Recent operator actions
+interface UsageSection {
+  heading: string;
+  /** Optional note printed under the heading, before the entries. */
+  note?: string;
+  entries: UsageEntry[];
+}
 
-Mutating (require --reason; operator from --operator or OPERATOR_ID):
-  pause <feed>                  Pause a feed            (requires --yes)
-  resume <feed>                 Resume a feed
-  quarantine <source>           Quarantine a source     (requires --yes)
-  unquarantine <source>         Release a source
+/**
+ * Help text is laid out as labelled sections separated by blank lines, with
+ * one entry per line, so screen readers announce each heading separately
+ * instead of reading the whole usage as one run-on paragraph. Plain text
+ * only: no ANSI colour codes.
+ */
+const USAGE_SECTIONS: UsageSection[] = [
+  {
+    heading: "Usage:",
+    entries: [{ term: "operator-cli <command> [args] [flags]", description: "" }],
+  },
+  {
+    heading: "Read-only commands:",
+    entries: [
+      { term: "feeds", description: "List feeds with pause state and health" },
+      { term: "readings <feed> [--limit N]", description: "Recent readings grouped by source" },
+      { term: "decisions [--limit N]", description: "Recent claim decisions with evidence links" },
+      { term: "audit [--limit N]", description: "Recent operator actions" },
+    ],
+  },
+  {
+    heading: "Mutating commands:",
+    note: "All require --reason. The operator is taken from --operator or OPERATOR_ID.",
+    entries: [
+      { term: "pause <feed>", description: "Pause a feed (requires --yes)" },
+      { term: "resume <feed>", description: "Resume a feed" },
+      { term: "quarantine <source>", description: "Quarantine a source (requires --yes)" },
+      { term: "unquarantine <source>", description: "Release a source" },
+    ],
+  },
+  {
+    heading: "Options:",
+    entries: [
+      { term: "--reason <text>", description: "Reason recorded in the audit log" },
+      { term: "--operator <id>", description: "Operator id (defaults to OPERATOR_ID)" },
+      { term: "--dry-run", description: "Preview a mutation without applying it" },
+      { term: "--yes", description: "Confirm a high-impact mutation" },
+      { term: "--limit <n>", description: "Number of rows to show (1-500, default 20)" },
+      { term: "--json", description: "Print machine-readable JSON" },
+      { term: "--help", description: "Show this help" },
+    ],
+  },
+  {
+    heading: "Examples:",
+    entries: [
+      { term: "operator-cli feeds", description: "" },
+      { term: "operator-cli readings <feed> --limit 50", description: "" },
+      { term: "operator-cli pause <feed> --reason <text> --yes", description: "" },
+    ],
+  },
+];
 
-Flags: --reason <text>  --operator <id>  --dry-run  --yes  --limit <n>  --json  --help`;
+/** Builds the plain-text help shown for --help and for usage errors. */
+export function buildUsage(sections: UsageSection[] = USAGE_SECTIONS): string {
+  const width = Math.max(...sections.flatMap((s) => s.entries.filter((e) => e.description).map((e) => e.term.length)));
+  return sections
+    .map((section) => {
+      const lines = [section.heading];
+      if (section.note) lines.push(`  ${section.note}`);
+      for (const { term, description } of section.entries) {
+        lines.push(description ? `  ${term.padEnd(width)}  ${description}` : `  ${term}`);
+      }
+      return lines.join("\n");
+    })
+    .join("\n\n");
+}
+
+export const USAGE = buildUsage();
 
 const MUTATIONS: Record<string, { action: MutationAction; destructive: boolean }> = {
   pause: { action: "pause_feed", destructive: true },
@@ -38,6 +105,8 @@ export interface ParsedArgs {
   positional: string[];
   flags: Record<string, string | boolean>;
 }
+
+const READ_ONLY_COMMANDS = new Set(["feeds", "readings", "decisions", "audit"]);
 
 const VALUE_FLAGS = new Set(["reason", "operator", "limit"]);
 const BOOL_FLAGS = new Set(["dry-run", "yes", "help", "json"]);
@@ -78,6 +147,9 @@ async function main(): Promise<void> {
   if (!command || flags.help) {
     console.log(USAGE);
     return;
+  }
+  if (!READ_ONLY_COMMANDS.has(command) && !MUTATIONS[command]) {
+    throw new CliUsageError(`unknown command "${command}"\n\n${USAGE}`);
   }
   const url = process.env.DATABASE_URL?.trim();
   if (!url) throw new CliUsageError("DATABASE_URL is not set");
