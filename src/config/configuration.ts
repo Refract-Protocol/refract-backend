@@ -1,5 +1,3 @@
-export type FeeProfileName = "moderate" | "aggressive";
-
 /**
  * Typed application configuration, loaded once by Nest's ConfigModule.
  *
@@ -8,11 +6,9 @@ export type FeeProfileName = "moderate" | "aggressive";
  * shape is documented in one place. See `.env.example` for the full list
  * of variables this reads.
  *
- * `AppConfig` is inferred from the Zod schema in `./env.schema` so the
- * TypeScript type and the runtime validation cannot drift.
+ * Raw variables are parsed and validated by the Zod schema in `./env.schema`.
  */
-import { z } from "zod";
-import { validateEnv } from "./env.schema";
+import { parseSandboxMode, validateEnv } from "./env.schema";
 
 /** Fee-estimation profiles exposed by FeeStrategyService. */
 export type FeeProfileName = "moderate" | "aggressive";
@@ -20,6 +16,8 @@ export type FeeProfileName = "moderate" | "aggressive";
 export interface AppConfig {
   port: number;
   frontendUrl: string;
+  /** Contributor sandbox (SANDBOX_MODE): in-memory/mocked services only. */
+  sandboxMode: boolean;
   database: {
     url: string;
     poolMax: number;
@@ -131,6 +129,13 @@ export interface AppConfig {
   }>;
   /** Named throttling tiers consumed by ThrottlerModule. */
   throttle: {
+    tiers: Record<"strict" | "chainWrite" | "moderate" | "generous", { limit: number; ttl: number }>;
+    /**
+     * Whether to trust `X-Forwarded-For` from a fronting proxy. Must be set
+     * deliberately so IP-based limiting does not collapse every caller onto
+     * the load balancer's address.
+     */
+    trustProxy: boolean;
     upstream: { ttl: number; limit: number };
     chain: { ttl: number; limit: number };
     default: { ttl: number; limit: number };
@@ -164,132 +169,6 @@ const NETWORK_CONFIG: Record<
   },
 };
 
-const appConfigSchema = z.object({
-  port: z.number().int().min(1).max(65535),
-  frontendUrl: z.string().url(),
-  database: z.object({
-    url: z.string().url(),
-    poolMax: z.number().int(),
-    poolMin: z.number().int(),
-    poolIdleTimeoutMs: z.number().int(),
-    poolAcquireTimeoutMs: z.number().int(),
-    statementTimeoutMs: z.number().int(),
-    connectRetries: z.number().int(),
-    connectRetryDelayMs: z.number().int(),
-  }),
-  redis: z.object({ url: z.string().url() }),
-  stellar: z.object({
-    network: z.string(),
-    sorobanRpcUrl: z.string().url(),
-    sorobanRpcUrls: z.array(z.string().url()),
-    eventStartLedger: z.number().int(),
-    horizonUrl: z.string().url(),
-    networkPassphrase: z.string(),
-    poolContractId: z.string(),
-    policyContractId: z.string(),
-    oracleContractId: z.string(),
-    relayerSecret: z.string(),
-    relayerSecretId: z.string(),
-    relayerSecretRegion: z.string(),
-    validateOnChain: z.boolean(),
-    requireNetwork: z.boolean(),
-    validateTimeoutMs: z.number().int(),
-    relayer: z.object({
-      feeMultiplier: z.number(),
-      feeCeiling: z.number().int(),
-      idleResyncMs: z.number().int(),
-      minBalance: z.number().int(),
-      maxAttempts: z.number().int(),
-    }),
-    eventIndexer: z.object({
-      enabled: z.boolean(),
-      pollIntervalMs: z.number().int(),
-      lagAlertLedgers: z.number().int(),
-      pageLimit: z.number().int(),
-    }),
-  }),
-  oracles: z.object({
-    coingeckoBaseUrl: z.string().url(),
-    horizonUrl: z.string().url(),
-    defiLlamaBaseUrl: z.string().url(),
-    defiLlamaProtocolSlug: z.string(),
-    httpTimeoutMs: z.number().int().min(100).max(120_000),
-  }),
-  confirmation: z.object({
-    initialIntervalMs: z.number().int(),
-    backoffMultiplier: z.number(),
-    maxIntervalMs: z.number().int(),
-    deadlineMs: z.number().int(),
-    jitterRatio: z.number(),
-    settlementDeadlineMs: z.number().int(),
-    httpDeadlineMs: z.number().int(),
-  }),
-  oraclePublish: z.object({
-    mode: z.enum(["every_poll", "on_change"]),
-    minIntervalMs: z.number().int(),
-  }),
-  fees: z.object({
-    ceilingStroops: z.string(),
-    statsTtlMs: z.number().int(),
-    profiles: z.record(
-      z.enum(["moderate", "aggressive"]),
-      z.object({ percentile: z.number().int(), multiplier: z.number() }),
-    ),
-  }),
-  eventIndexer: z.object({
-    enabled: z.boolean(),
-    pollIntervalMs: z.number().int(),
-    lagAlertLedgers: z.number().int(),
-    pageLimit: z.number().int(),
-  }),
-  ops: z.object({
-    apiToken: z.string(),
-    communityApiKeys: z.array(z.string()),
-  }),
-  adminApiKey: z.string(),
-  communityApiKeys: z.array(
-    z.object({
-      key: z.string(),
-      scope: z.literal("community"),
-      contact: z.string(),
-      rateLimitPerMinute: z.number().int(),
-      createdAt: z.string(),
-    }),
-  ),
-  throttle: z.object({
-    /**
-     * Named throttling tiers, each expressed as `{ limit, ttl }` where
-     * `limit` is the max number of requests allowed per `ttl` window
-     * (milliseconds). Consumed by `ThrottlerModule.forRootAsync` and
-     * referenced by name from `@Throttle({ ... })` route overrides.
-     */
-    tiers: z.object({
-      /** Upstream-proxying reads (e.g. GET /oracle/status). */
-      strict: z.object({ limit: z.number().int(), ttl: z.number().int() }),
-      /** Chain-writing posts (e.g. /tx/submit, /policies/buy). */
-      chainWrite: z.object({ limit: z.number().int(), ttl: z.number().int() }),
-      /** Ordinary database-backed reads. */
-      moderate: z.object({ limit: z.number().int(), ttl: z.number().int() }),
-      /** Static catalog routes (e.g. /quotes/coverage-types). */
-      generous: z.object({ limit: z.number().int(), ttl: z.number().int() }),
-    }),
-    /**
-     * Whether to trust `X-Forwarded-For` from a fronting proxy. Must be
-     * set deliberately (never implicitly) so IP-based limiting does not
-     * collapse every caller onto the load balancer's address.
-     */
-    trustProxy: z.boolean(),
-    upstream: z.object({ ttl: z.number().int(), limit: z.number().int() }),
-    chain: z.object({ ttl: z.number().int(), limit: z.number().int() }),
-    default: z.object({ ttl: z.number().int(), limit: z.number().int() }),
-    catalog: z.object({ ttl: z.number().int(), limit: z.number().int() }),
-  }),
-  policyPendingTtlMs: z.number().int(),
-  oracleDeadLetterWarnThreshold: z.number().int(),
-});
-
-export type AppConfig = z.infer<typeof appConfigSchema>;
-
 function numberFromEnv(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw === undefined || raw === "") return fallback;
@@ -298,40 +177,12 @@ function numberFromEnv(name: string, fallback: number): number {
   return value;
 }
 
-function readBool(value: string | undefined, fallback: boolean): boolean {
-  if (value === undefined) return fallback;
-  return value === "1" || value.toLowerCase() === "true" || value.toLowerCase() === "yes";
-}
-
 export default (): AppConfig => {
   const env = validateEnv(process.env);
 
-  const requireChainConfig = env.REQUIRE_CHAIN_CONFIG === true;
-  const chainKeys = [
-    "REFRACT_POOL_CONTRACT_ID",
-    "REFRACT_POLICY_CONTRACT_ID",
-    "REFRACT_ORACLE_CONTRACT_ID",
-    "ORACLE_RELAYER_SECRET",
-  ] as const;
-
-  if (requireChainConfig) {
-    const missing = chainKeys.filter((key) => !env[key]);
-    if (missing.length > 0) {
-      throw new Error(
-        `Invalid environment configuration:\n${missing
-          .map((key) => `  - ${key}: required when REQUIRE_CHAIN_CONFIG is set`)
-          .join("\n")}`,
-      );
-    }
-  }
-
-  const network = (env.STELLAR_NETWORK ?? "testnet").toLowerCase();
-  const selected = NETWORK_CONFIG[network];
-  if (!selected) {
-    throw new Error("expected testnet, futurenet, or mainnet");
-  }
+  const network = env.STELLAR_NETWORK;
   const selectedNetwork = NETWORK_CONFIG[network];
-  const suffix = network.toUpperCase();
+  const suffix = network.toUpperCase() as Uppercase<typeof network>;
   const networkSpecificPoolId = env[`REFRACT_POOL_CONTRACT_ID_${suffix}`];
   const networkSpecificPolicyId = env[`REFRACT_POLICY_CONTRACT_ID_${suffix}`];
   const networkSpecificOracleId = env[`REFRACT_ORACLE_CONTRACT_ID_${suffix}`];
@@ -339,12 +190,13 @@ export default (): AppConfig => {
   return {
     port: env.PORT ?? 4001,
     frontendUrl: env.FRONTEND_URL ?? "http://localhost:3000",
+    sandboxMode: env.SANDBOX_MODE,
     database: {
       // Sandbox mode runs against in-memory/mocked services, so no real
       // Postgres is required; the URL is only mandatory outside sandbox.
       url:
         env.DATABASE_URL ??
-        (isSandboxMode(process.env)
+        (env.SANDBOX_MODE
           ? ""
           : "postgres://refract:refract@localhost:5432/refract"),
       poolMax: env.DB_POOL_MAX ?? 10,
@@ -359,8 +211,7 @@ export default (): AppConfig => {
     stellar: {
       network,
       sorobanRpcUrl: env.SOROBAN_RPC_URL || selectedNetwork.sorobanRpcUrl,
-      sorobanRpcUrls: (env.SOROBAN_RPC_URLS ?? env.SOROBAN_RPC_URL ?? selectedNetwork.sorobanRpcUrl)
-        .split(",")
+      sorobanRpcUrls: (env.SOROBAN_RPC_URLS ?? (env.SOROBAN_RPC_URL ?? selectedNetwork.sorobanRpcUrl).split(","))
         .map((url) => url.trim())
         .filter(Boolean),
       eventStartLedger: numberFromEnv("EVENT_START_LEDGER", 1),
@@ -429,7 +280,7 @@ export default (): AppConfig => {
       },
     },
     eventIndexer: {
-      enabled: readBool(env.EVENT_INDEXER_ENABLED, false),
+      enabled: env.EVENT_INDEXER_ENABLED,
       pollIntervalMs: numberFromEnv("EVENT_INDEXER_POLL_INTERVAL_MS", 5_000),
       lagAlertLedgers: numberFromEnv("EVENT_INDEXER_LAG_ALERT_LEDGERS", 100),
       pageLimit: numberFromEnv("EVENT_INDEXER_PAGE_LIMIT", 100),
@@ -484,9 +335,9 @@ export default (): AppConfig => {
   };
 };
 
+/** The one place that decides whether sandbox mode is on; do not re-parse the variable elsewhere. */
 export function isSandboxMode(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.SANDBOX_MODE ?? "").trim().toLowerCase();
-  return raw === "true" || raw === "1" || raw === "yes" || raw === "on";
+  return parseSandboxMode(env);
 }
 
 export function assertSandboxSafety(env: NodeJS.ProcessEnv = process.env): void {

@@ -1,3 +1,4 @@
+import { isSandboxMode } from "../../config/configuration";
 import { LoadedOracleConfig, loadOracleConfig } from "./oracle-feed-config";
 import {
   OracleConfigReport,
@@ -53,7 +54,7 @@ export function assertOracleConfigAtStartup(
   });
   const summary = formatReport(report, loaded.origin);
   const strict = truthy(env.ORACLE_CONFIG_STRICT);
-  const sandbox = truthy(env.SANDBOX_MODE);
+  const sandbox = isSandboxMode(env);
 
   if (report.errors.length > 0 && !sandbox) {
     throw new OracleConfigInvalidError(
