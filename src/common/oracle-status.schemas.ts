@@ -111,3 +111,9 @@ export type FeedHistoryResponse = z.infer<typeof feedHistoryResponseSchema>;
 export type Decision = z.infer<typeof decisionSchema>;
 export type SourceStatus = z.infer<typeof sourceStatusSchema>;
 export type OracleStatusSeverity = z.infer<typeof severitySchema>;
+
+/**
+ * Shared oracle status response contract. Controllers must type their return
+ * values with this type so any drift from the schema becomes a compile error.
+ */
+export type OracleStatusResponse = FeedListResponse | FeedDetailResponse | FeedHistoryResponse;
