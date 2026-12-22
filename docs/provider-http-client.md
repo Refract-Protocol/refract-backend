@@ -44,16 +44,16 @@ const data = await client.getJson(url, {
 
 - Attempts = `maxRetries + 1`. Defaults: `maxRetries: 2`, so 3 attempts.
 - Each attempt's timeout is `min(timeoutMs, remaining budget)`. Defaults: `timeoutMs: 5000`.
-- Retried: `timeout`, `network`, `http_5xx`.
-- Not retried: `http_4xx` (including upstream HTTP 429), `invalid_body`, `rate_limited`,
+- Retried: `timeout`, `network`, `http_5xx`, and upstream HTTP 429.
+- Not retried: `http_4xx` other than 429, `invalid_body`, `rate_limited`,
   `budget_exceeded`.
 - Backoff is full jitter: `rand() * min(maxBackoffMs, baseBackoffMs * 2^k)`, where `k = 0` for the
   first retry.
 - A retry is skipped if its backoff would reach the budget deadline. In that case the last
   retryable error is thrown, not `budget_exceeded`. `budget_exceeded` is thrown only when the
   budget runs out before any attempt has failed.
-- **Not implemented:** `Retry-After` is ignored on every status code. An upstream 429 is an
-  `http_4xx` and is not retried. Tracking issue: not yet filed.
+- **Not implemented:** `Retry-After` is ignored on every status code. An upstream 429 is retried
+  with the normal backoff. Tracking issue: not yet filed.
 
 ### Rate limits (process-wide, per provider)
 
@@ -89,7 +89,7 @@ Every failure from `getJson` is a `ProviderHttpError`:
 - `kind`: one of `timeout | network | http_4xx | http_5xx | rate_limited | budget_exceeded | invalid_body`.
 - `status`: HTTP status, when a response was received.
 - `attempts`: attempts actually sent.
-- `retryable`: getter; `true` for `timeout`, `network` and `http_5xx`.
+- `retryable`: getter; `true` for `timeout`, `network`, `http_5xx` and upstream HTTP 429.
 
 Message format: `[provider] kind: message`.
 

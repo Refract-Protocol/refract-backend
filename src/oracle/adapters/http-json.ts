@@ -2,8 +2,6 @@ import { createHash } from "crypto";
 import { Agent as HttpAgent } from "http";
 import { Agent as HttpsAgent } from "https";
 import axios, { AxiosInstance } from "axios";
-import { Agent as HttpAgent } from "http";
-import { Agent as HttpsAgent } from "https";
 import { ObservationEvidence } from "./source-adapter";
 
 const EXCERPT_CHARS = 512;
@@ -48,7 +46,13 @@ export class HttpJsonError extends Error {
   }
 
   get retryable(): boolean {
-    return this.kind === "timeout" || this.kind === "network" || (this.status ?? 0) >= 500;
+    const status = this.status ?? 0;
+    return (
+      this.kind === "timeout" ||
+      this.kind === "network" ||
+      status === 429 ||
+      status >= 500
+    );
   }
 }
 
