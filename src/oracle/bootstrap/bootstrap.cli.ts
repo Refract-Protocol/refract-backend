@@ -6,6 +6,7 @@ import {
   HistoryProviderRegistry,
 } from "./history-providers";
 import { BootstrapSourceSpec, SourceBootstrapService } from "./source-bootstrap.service";
+import { CLI_EXIT_CODES } from "../../common/cli-exit-codes";
 
 const USAGE = `Usage: oracle-bootstrap --feed <feedId> --source <sourceId>:<adapter>[:key=value,...] [options]
 
@@ -193,7 +194,7 @@ export async function runBootstrapCli(
     const sources = args.sources.map((s) => s.sourceId).join(", ");
     io.err(`oracle-bootstrap: failed to bootstrap ${args.feedId} from ${sources}: ${message}`);
     if (args.verbose && error instanceof Error && error.stack) io.err(error.stack);
-    return 1;
+    return CLI_EXIT_CODES.FAILURE;
   } finally {
     await pool?.end();
   }
