@@ -31,6 +31,7 @@ export const ERROR_CODES = {
   NOT_FOUND: 404,
   UNAUTHORIZED: 401,
   FORBIDDEN: 403,
+  CONFLICT: 409,
   RATE_LIMITED: 429,
   UPSTREAM_ERROR: 502,
   DEPENDENCY_UNAVAILABLE: 503,
@@ -169,6 +170,8 @@ function codeForStatus(status: number, fallback: string): string {
       return "FORBIDDEN";
     case HttpStatus.NOT_FOUND:
       return "NOT_FOUND";
+    case HttpStatus.CONFLICT:
+      return "CONFLICT";
     case HttpStatus.TOO_MANY_REQUESTS:
       return "RATE_LIMITED";
     case HttpStatus.BAD_GATEWAY:
