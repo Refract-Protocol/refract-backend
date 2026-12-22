@@ -574,3 +574,8 @@ or on-chain state.
 ## License
 
 [MIT](./LICENSE)
+
+## Handsoff notes
+
+<!-- handsoff-issue-786 -->
+- #786: Batch oracle reading admission inserts instead of writing one row at a time
