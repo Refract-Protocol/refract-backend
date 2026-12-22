@@ -70,33 +70,6 @@ const feedSchema = z
   })
   .strict();
 
-const KNOWN_TOP_LEVEL_KEYS = ["version", "defaults", "feeds"] as const;
-
-/**
- * Rejects unknown top-level keys with a message naming the offending key and,
- * when the document is a feed list, the feed id it was found on.
- */
-function checkTopLevelKeys(raw: unknown, ctx: z.RefinementCtx): void {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return;
-  const feeds = (raw as { feeds?: unknown }).feeds;
-  const feedIds = Array.isArray(feeds)
-    ? feeds.map((feed, index) =>
-        typeof feed === "object" && feed !== null && typeof (feed as { id?: unknown }).id === "string"
-          ? (feed as { id: string }).id
-          : `feeds[${index}]`
-      )
-    : [];
-  for (const key of Object.keys(raw)) {
-    if ((KNOWN_TOP_LEVEL_KEYS as readonly string[]).includes(key)) continue;
-    const where = feedIds.length > 0 ? ` (feeds: ${feedIds.join(", ")})` : "";
-    ctx.addIssue({
-      code: "custom",
-      path: [key],
-      message: `unknown top-level key "${key}"${where}`,
-    });
-  }
-}
-
 export const oracleConfigSchema = z
   .object({
     version: z.literal(1),
@@ -112,8 +85,13 @@ export const oracleConfigSchema = z
       .optional(),
     feeds: z.array(feedSchema),
   })
-  .strict()
-  .superRefine(checkTopLevelKeys);
+  .strict();
+
+/** Keys of a config document that the schema does not define, in document order. */
+export function unknownTopLevelKeys(config: object): string[] {
+  const known = Object.keys(oracleConfigSchema.shape);
+  return Object.keys(config).filter((key) => !known.includes(key));
+}
 
 export type OracleConfigFile = z.infer<typeof oracleConfigSchema>;
 export type OracleFeedDefinition = z.infer<typeof feedSchema>;
@@ -219,8 +197,28 @@ export class OracleConfigParseError extends Error {
     readonly origin: string,
     readonly issues: string[]
   ) {
-    super(`Oracle feed config ${origin} is malformed:\n${issues.map((i) => `  - ${i}`).join("\n")}`);
+    super(`Oracle feed config ${origin} is malformed:\n${issues.join("\n")}`);
   }
+}
+
+/** Feed id, or `feeds[i]` when the entry has no usable id. */
+function rawFeedLabel(raw: unknown, index: number): string {
+  const feeds = (raw as { feeds?: unknown } | null)?.feeds;
+  const id = Array.isArray(feeds) ? (feeds[index] as { id?: unknown } | null | undefined)?.id : undefined;
+  return typeof id === "string" && id !== "" ? id : `feeds[${index}]`;
+}
+
+/** Renders a schema issue as `<feed or (config)>: <field>: <reason>` lines. */
+function formatSchemaIssue(raw: unknown, issue: z.ZodIssue): string[] {
+  const [root, index] = issue.path;
+  if (issue.code === "unrecognized_keys" && issue.path.length === 0) {
+    const feeds = (raw as { feeds?: unknown }).feeds;
+    const labels = Array.isArray(feeds) ? feeds.map((_, i) => rawFeedLabel(raw, i)) : [];
+    const where = labels.length > 0 ? ` (feeds: ${labels.join(", ")})` : "";
+    return issue.keys.map((key) => `(config): ${key}: unknown top-level key "${key}"${where}`);
+  }
+  const label = root === "feeds" && typeof index === "number" ? rawFeedLabel(raw, index) : "(config)";
+  return [`${label}: ${issue.path.join(".") || "(root)"}: ${issue.message}`];
 }
 
 /** Parses and structurally checks a config document. Semantic rules live in the validator. */
@@ -229,7 +227,7 @@ export function parseOracleConfig(raw: unknown, origin: string): OracleConfigFil
   if (!result.success) {
     throw new OracleConfigParseError(
       origin,
-      result.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+      result.error.issues.flatMap((issue) => formatSchemaIssue(raw, issue))
     );
   }
   return result.data;
