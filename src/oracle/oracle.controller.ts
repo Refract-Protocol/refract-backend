@@ -1,6 +1,7 @@
 import { Controller, Get } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
-import { OracleReading } from "./oracle-reading";
+import { OracleStatusResponse, oracleStatusResponseSchema } from "../common/oracle-status.schemas";
+import { summarizeOracleStatus } from "./oracle-status.summary";
 import { OracleService } from "./oracle.service";
 
 /**
@@ -15,6 +16,9 @@ import { OracleService } from "./oracle.service";
  * calls within a scheduler cycle do not issue duplicate CoinGecko /
  * DeFiLlama requests.  The `cached` field in the response body tells
  * callers whether the data came from cache or a fresh upstream call.
+ *
+ * `summary` states the overall status in one sentence for screen reader and
+ * other text-only clients. It is derived from the returned readings.
  */
 @ApiTags("Oracle")
 @Controller("api/v1/oracle")
@@ -23,8 +27,9 @@ export class OracleController {
 
   @Get("status")
   @ApiOperation({ summary: "Read current oracle values" })
-  @ApiResponse({ status: 200, description: "Current oracle readings" })
-  async getStatus(): Promise<{ readings: OracleReading[] }> {
-    return { readings: await this.oracleService.checkAll() };
+  @ApiResponse({ status: 200, description: "Current oracle readings and a one-sentence status summary" })
+  async getStatus(): Promise<OracleStatusResponse> {
+    const readings = await this.oracleService.checkAll();
+    return oracleStatusResponseSchema.parse({ summary: summarizeOracleStatus(readings), readings });
   }
 }
