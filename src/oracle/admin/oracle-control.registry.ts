@@ -14,6 +14,44 @@ export class ControlValidationError extends Error {
   }
 }
 
+export interface ControlActionSpec {
+  /** Body parameters the action cannot run without. Path parameters are not listed. */
+  readonly requiredParams: readonly string[];
+}
+
+/**
+ * Every operator action and the body parameters it requires. This is the only
+ * place an action is declared: `OperatorRoute` accepts nothing else, so a new
+ * route does not compile until its action and parameters are listed here.
+ * ControlParamsInterceptor checks requests against it before the handler runs.
+ */
+export const CONTROL_ACTIONS = {
+  "operator.whoami": { requiredParams: [] },
+  "feeds.list": { requiredParams: [] },
+  "feeds.get": { requiredParams: [] },
+  "feeds.upsert": { requiredParams: ["coverageType", "sources"] },
+  "feeds.delete": { requiredParams: [] },
+  "quorum.update": { requiredParams: ["minSources"] },
+  "feeds.pause": { requiredParams: ["reason"] },
+  "feeds.resume": { requiredParams: [] },
+  "quarantine.override": { requiredParams: ["action", "reason"] },
+  "quarantine.clear": { requiredParams: [] },
+  "manual_override.set": { requiredParams: ["value", "reason", "expiresAt"] },
+  "manual_override.clear": { requiredParams: [] },
+  "bootstrap.list": { requiredParams: [] },
+  "bootstrap.run": { requiredParams: [] },
+  "audit.list": { requiredParams: [] },
+} as const satisfies Record<string, ControlActionSpec>;
+
+export type ControlAction = keyof typeof CONTROL_ACTIONS;
+
+/** Required parameters of `action` that `body` lacks. `null` counts as missing. */
+export function missingControlParams(action: ControlAction, body: unknown): string[] {
+  const given = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const { requiredParams }: ControlActionSpec = CONTROL_ACTIONS[action];
+  return requiredParams.filter((name) => given[name] === undefined || given[name] === null);
+}
+
 export interface Stamp {
   by: string;
   at: string;

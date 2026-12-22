@@ -32,6 +32,50 @@ Old raw oracle readings are archived to files, not deleted. A partition leaves t
 
 **Schedule time zone:** the `@Cron` decorators set no `timeZone`, so the jobs run at the server's local time, not UTC. They are UTC only if the host clock is UTC. The drop job's month cutoff also uses local time, while the archive script uses UTC. A mismatch can only delay drops, because the drop job still requires a verified archive.
 
+## Archive lifecycle
+
+The states below are stored in `oracle_partition_archives.status`, created by [`src/db/migrations/004_oracle_partition_archive_lifecycle.sql`](../src/db/migrations/004_oracle_partition_archive_lifecycle.sql). The script that moves partitions through them is [`scripts/archive-oracle-partitions.ts`](../scripts/archive-oracle-partitions.ts).
+
+**What is archived:** whole monthly partitions named `oracle_events_YYYY_MM` that are strictly older than the cutoff month. Other tables, and partitions with any other name, are ignored.
+
+**When:** only when someone runs the script. Nothing in this repo schedules it.
+
+### States
+
+The column's `CHECK` constraint allows exactly two values. A partition that has not been archived has no row at all.
+
+| `status` | Meaning | Can the partition be dropped? |
+| --- | --- | --- |
+| (no row) | Not archived yet | No |
+| `written` | An artifact exists but has not been verified. The schema allows this state, but the script never stores it: it inserts the row only after verification, directly as `verified` | No |
+| `verified` | The artifact was re-read and its row count matched the partition. A second `CHECK` requires `verified_at` to be set | Yes, once it is past the retention window and has no open pin |
+
+Pins are separate from `status`. An open row in `oracle_partition_pins` (`released_at IS NULL`) blocks the drop but does not block archiving.
+
+### How archiving interacts with the retention window
+
+- With no `--cutoff`, the script uses `DB_ORACLE_RETENTION_MONTHS`, so it archives the same months the drop job wants to remove. A partition archived today can be dropped at the next `0 2 * * *` run.
+- With a `--cutoff` later than the window, it archives partitions early. They stay in the database until the window passes.
+- With a `--cutoff` earlier than the window, it archives fewer partitions. The rest are kept, and logged as having no verified archive, until a later run archives them.
+- A `verified` partition is never archived again. Rows written to it afterwards are not in the artifact, and the drop job does not check for them. Do not backfill a month after archiving it.
+
+### Archiving manually
+
+```sh
+DATABASE_URL=postgresql://... npx ts-node scripts/archive-oracle-partitions.ts --out /var/archives/oracle
+```
+
+Add `--dry-run` first to print the plan. These are all the flags the script accepts:
+
+| Flag | Meaning |
+| --- | --- |
+| `--out <dir>` | Artifact directory, created if missing. Required unless `--verify` is given, including with `--dry-run` |
+| `--cutoff YYYY-MM` | Archive partitions strictly older than this month. Must be before the current UTC month. Default: current UTC month minus `DB_ORACLE_RETENTION_MONTHS` (6 if unset) |
+| `--dry-run` | Print what would be archived; write no files and no manifest rows |
+| `--verify <file>` | Check one artifact's checksum and row count against its manifest row, then exit. The other flags are ignored |
+
+There is no `--help`; any other argument fails with `Unknown argument: <flag>` and exit code 1. See [Running the archive job](#running-the-archive-job) for more examples.
+
 ## Where archives go and how long they are kept
 
 - **Location:** the directory passed to `--out`. There is no default and no storage config in this repo. The manifest records the absolute path, but `--verify` checks whatever file you pass it and does not compare the path.

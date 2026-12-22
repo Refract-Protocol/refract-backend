@@ -8,6 +8,7 @@ import { OracleAuditLog, currentActor } from "./oracle-audit";
 import { OracleControlRegistry } from "./oracle-control.registry";
 import { OperatorAuthenticator, parseOperatorCredentials } from "./operator-identity";
 import {
+  ControlParamsInterceptor,
   ORACLE_OPERATOR_LIMITER,
   ORACLE_OPERATOR_RATE_LIMITS,
   OracleAuditInterceptor,
@@ -63,6 +64,7 @@ const logger = new Logger("OracleAdmin");
     },
     OracleOperatorGuard,
     OracleAuditInterceptor,
+    ControlParamsInterceptor,
   ],
   exports: [OracleControlRegistry],
 })

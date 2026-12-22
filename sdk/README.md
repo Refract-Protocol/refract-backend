@@ -24,8 +24,40 @@ const result = await client.submit({
 ```
 
 `submit` signs and POSTs the reading, resolving with the parsed response body
-on success. It throws `SubmissionRejectedError` (with `status` and, if the
-server provided one, `code`) on any non-2xx response.
+on success.
+
+### Handling errors
+
+`submit` throws `SubmissionRejectedError` on any non-2xx response:
+
+| Field | Meaning |
+|---|---|
+| `status` | HTTP status code |
+| `code` | Machine-readable code from the response body, or `undefined` |
+| `message` | The server's error text, or `Submission failed with HTTP <status>` |
+| `body` | Parsed JSON body; raw text if it was not JSON; `undefined` if empty |
+
+A request that never gets a response (DNS failure, refused connection) rejects
+with the error thrown by `fetch` instead, so the two cases are easy to tell
+apart:
+
+```ts
+import { SubmissionRejectedError } from "./submission-client";
+
+try {
+  await client.submit({ coverageType: "StablecoinDepeg", value: "0.9998" });
+} catch (error) {
+  if (error instanceof SubmissionRejectedError) {
+    // The backend answered and refused the reading.
+    console.error(error.status, error.code, error.body);
+  } else {
+    // No response: transport failure.
+    throw error;
+  }
+}
+```
+
+### Signing without sending
 
 To sign a reading without sending it (for tests or offline signing), call
 `client.sign(reading)` instead — it returns the same signed payload `submit`

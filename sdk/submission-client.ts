@@ -31,7 +31,7 @@ import { canonicalizeSubmission, OBSERVATION_RULES } from "../src/oracle/submiss
  *   console.log(result);
  * } catch (error) {
  *   if (error instanceof SubmissionRejectedError) {
- *     console.error(error.status, error.code, error.message);
+ *     console.error(error.status, error.code, error.message, error.body);
  *   }
  * }
  * ```
@@ -88,11 +88,23 @@ export interface SignedSubmission {
   signature: string;
 }
 
+/**
+ * Thrown by {@link RefractSubmissionClient.submit} when the backend answers
+ * with a non-2xx status. Transport failures (DNS, refused connection, ...)
+ * are not wrapped: they surface as the error `fetch` itself throws.
+ */
 export class SubmissionRejectedError extends Error {
   constructor(
+    /** HTTP status code of the response. */
     readonly status: number,
+    /** Machine-readable `code` from the response body, if the server sent one. */
     readonly code: string | undefined,
     message: string,
+    /**
+     * Response body: parsed when it is JSON, the raw text when it is not
+     * (e.g. a proxy's HTML error page), `undefined` when it is empty.
+     */
+    readonly body?: unknown,
   ) {
     super(message);
     this.name = "SubmissionRejectedError";
@@ -171,16 +183,26 @@ export class RefractSubmissionClient {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(this.sign(reading)),
     });
-    const body = (await response.json().catch(() => undefined)) as
-      | { code?: string; error?: string; message?: string }
-      | undefined;
     if (!response.ok) {
+      const errorBody = await readErrorBody(response);
+      const body = errorBody as { code?: string; error?: string; message?: string } | null | undefined;
       throw new SubmissionRejectedError(
         response.status,
         body?.code,
         body?.error ?? body?.message ?? `Submission failed with HTTP ${response.status}`,
+        errorBody,
       );
     }
-    return body;
+    return response.json().catch(() => undefined);
+  }
+}
+
+async function readErrorBody(response: Response): Promise<unknown> {
+  const text = await response.text().catch(() => "");
+  if (text === "") return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
   }
 }
