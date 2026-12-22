@@ -37,4 +37,13 @@ export class ListClaimsDto {
   @IsOptional()
   @IsIn(["asc", "desc"])
   sortDir: "asc" | "desc" = "desc";
+
+  /**
+   * Optional status filter. Constrained to the statuses the repository
+   * actually branches on so an unknown value is rejected with a 400
+   * naming `status` instead of silently returning an unfiltered page.
+   */
+  @IsOptional()
+  @IsIn(["pending", "processing", "completed", "failed", "cancelled"])
+  status?: "pending" | "processing" | "completed" | "failed" | "cancelled";
 }
