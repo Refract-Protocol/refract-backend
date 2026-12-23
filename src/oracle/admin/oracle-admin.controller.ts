@@ -6,6 +6,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  InternalServerErrorException,
   NotFoundException,
   Param,
   Post,
@@ -235,7 +236,32 @@ export class OracleAdminController {
   @Get("audit")
   @OperatorRoute("audit:read", "audit.list")
   listAudit(@Query("limit") limit?: string) {
-    const parsed = Math.min(1_000, Math.max(1, Number(limit ?? 100) || 100));
-    return { events: this.audit.list(parsed) };
+    const parsedLimit = limit === undefined ? undefined : Number(limit);
+    if (parsedLimit !== undefined && (!Number.isInteger(parsedLimit) || parsedLimit <= 0)) {
+      throw new BadRequestException({ error: "limit must be a positive integer" });
+    }
+    return { entries: this.audit.list(parsedLimit) };
+  }
+
+  /**
+   * Wraps a control-plane mutation so that a failed audit write surfaces as a
+   * request failure instead of silently succeeding without an audit record.
+   */
+  private async audited<T>(action: string, fn: () => T | Promise<T>): Promise<T> {
+    const result = await fn();
+    try {
+      await this.audit.record({
+        action,
+        actor: currentActor(),
+        outcome: "success",
+      });
+    } catch (error) {
+      throw new InternalServerErrorException({
+        error: "Audit record could not be written",
+        action,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return result;
   }
 }
