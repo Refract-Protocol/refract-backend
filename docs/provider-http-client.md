@@ -11,6 +11,17 @@ CoinGecko, Horizon and DeFiLlama:
 Adapters should not call `fetch` directly. Until adapters move to `ProviderHttpClient`,
 the retry, rate-limit and cache sections below do **not** apply to live adapter traffic.
 
+## Correlation IDs
+
+Every outbound oracle HTTP request carries an `x-correlation-id` header so upstream
+calls can be traced back to the request that triggered them.
+
+- The value is taken from the request context established by
+  `src/common/correlation-id.middleware.ts`.
+- When no request context exists (for example, scheduled ticks), a fresh correlation
+  ID is generated for the outbound call.
+- The header is attached by `getJsonWithEvidence` in `src/oracle/adapters/http-json.ts`.
+
 ## Adapter helper: `getJsonWithEvidence` (http-json.ts)
 
 ```ts
@@ -18,6 +29,8 @@ const { data, evidence } = await getJsonWithEvidence<T>(url, params, timeoutMs, 
 ```
 
 - Sends one GET through axios with `timeout: timeoutMs`. Adapters pass `ctx.timeoutMs`.
+- Attaches the `x-correlation-id` header from the current request context, or a freshly
+  generated ID when no context is present.
 - Resolves only for 2xx responses. Any other status rejects with axios's own error.
 - Reads the body as text, then records evidence: `url` (full URL including params), `status`,
   `bodySha256`, `bytes`, `excerpt` (first 512 characters) and `capturedAt`.
