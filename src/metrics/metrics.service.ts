@@ -15,6 +15,7 @@ export const METRIC_HELP = {
   refract_soroban_rpc_duration_seconds: "Soroban RPC call duration in seconds, labeled by method and outcome.",
   refract_oracle_checks_total: "Oracle checks completed, labeled by coverage type and outcome.",
   refract_oracle_check_duration_seconds: "Oracle check duration in seconds.",
+  refract_oracle_ticks_total: "Oracle refresh ticks completed, labeled by outcome.",
   refract_oracle_stage_duration_seconds: "Oracle feed processing duration by feed and pipeline stage.",
   refract_oracle_deadline_breaches_total: "Oracle feed publication deadlines breached, labeled by feed and stage.",
   refract_oracle_deadline_overrun_seconds: "Time by which oracle feed processing exceeded its publication deadline.",
@@ -87,7 +88,7 @@ export class MetricsService implements RelayerMetricsSink {
   });
   private readonly oracleTicks = new Counter<"outcome">({
     name: "refract_oracle_ticks_total",
-    help: "Oracle refresh ticks completed, labeled by outcome.",
+    help: METRIC_HELP.refract_oracle_ticks_total,
     labelNames: ["outcome"],
     registers: [this.registry],
   });
@@ -161,126 +162,102 @@ export class MetricsService implements RelayerMetricsSink {
     help: METRIC_HELP.refract_relayer_alert_tier,
     registers: [this.registry],
   });
-  private readonly relayerFeesTotal = new Counter<"outcome">({
+  private readonly relayerFeesPaid = new Counter<"outcome">({
     name: "refract_relayer_fees_paid_stroops_total",
     help: METRIC_HELP.refract_relayer_fees_paid_stroops_total,
     labelNames: ["outcome"],
     registers: [this.registry],
   });
-  private readonly relayerTxFee = new Histogram({
+  private readonly relayerTxFee = new Histogram<"outcome">({
     name: "refract_relayer_tx_fee_stroops",
     help: METRIC_HELP.refract_relayer_tx_fee_stroops,
-    buckets: [100, 1_000, 10_000, 50_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000],
+    labelNames: ["outcome"],
+    buckets: [100, 500, 1000, 5000, 10000, 50000, 100000, 500000, 1000000],
     registers: [this.registry],
   });
 
-  readonly httpMiddleware: RequestHandler = (req: Request, res: Response, next: NextFunction): void => {
-    if (req.path === "/metrics") {
-      next();
-      return;
-    }
-
-    const startedAt = process.hrtime.bigint();
-    res.once("finish", () => {
-      const route = typeof req.route?.path === "string" ? req.route.path : "unmatched";
-      const labels = {
-        method: req.method,
-        route,
-        status_code: String(res.statusCode),
-      };
-      const durationSeconds = Number(process.hrtime.bigint() - startedAt) / 1_000_000_000;
-      this.httpRequests.labels(labels).inc();
-      this.httpRequestDuration.labels(labels).observe(durationSeconds);
-    });
-    next();
-  };
+  recordHttpRequest(method: string, route: string, statusCode: number, durationSeconds: number): void {
+    const labels = { method, route, status_code: String(statusCode) };
+    this.httpRequests.inc(labels);
+    this.httpRequestDuration.observe(labels, durationSeconds);
+  }
 
   recordSchedulerRun(scheduler: string, outcome: Outcome, durationSeconds: number): void {
-    this.schedulerRuns.labels({ scheduler, outcome }).inc();
-    this.schedulerDuration.labels({ scheduler }).observe(durationSeconds);
+    this.schedulerRuns.inc({ scheduler, outcome });
+    this.schedulerDuration.observe({ scheduler }, durationSeconds);
+  }
+
+  recordSorobanRpc(operation: string, outcome: Outcome, durationSeconds: number): void {
+    this.sorobanRpcDuration.observe({ operation, outcome }, durationSeconds);
   }
 
   recordOracleCheck(coverageType: string, outcome: OracleOutcome, durationSeconds: number): void {
-    this.oracleChecks.labels({ coverage_type: coverageType, outcome }).inc();
-    this.oracleCheckDuration.labels({ coverage_type: coverageType }).observe(durationSeconds);
+    this.oracleChecks.inc({ coverage_type: coverageType, outcome });
+    this.oracleCheckDuration.observe({ coverage_type: coverageType }, durationSeconds);
   }
 
   recordOracleTick(outcome: OracleTickOutcome): void {
-    this.oracleTicks.labels({ outcome }).inc();
+    this.oracleTicks.inc({ outcome });
   }
 
   recordOracleStage(feed: string, stage: string, durationSeconds: number): void {
-    this.oracleStageDuration.labels({ feed, stage }).observe(durationSeconds);
+    this.oracleStageDuration.observe({ feed, stage }, durationSeconds);
   }
 
   recordOracleDeadlineBreach(feed: string, stage: string, overrunSeconds: number): void {
-    const labels = { feed, stage };
-    this.oracleDeadlineBreaches.labels(labels).inc();
-    this.oracleDeadlineOverrun.labels(labels).observe(Math.max(0, overrunSeconds));
+    this.oracleDeadlineBreaches.inc({ feed, stage });
+    this.oracleDeadlineOverrun.observe({ feed, stage }, overrunSeconds);
   }
 
   recordAlertWebhookFailure(alert: string): void {
-    this.alertWebhookFailures.labels({ alert }).inc();
+    this.alertWebhookFailures.inc({ alert });
   }
 
-  recordOpenDisputes(count: number): void {
+  setOpenDisputes(count: number): void {
     this.openDisputes.set(count);
   }
 
-  recordRelayerBalance(a: BalanceAssessment, spend: FeeSpendSummary): void {
-    this.relayerBalance.set(Number(a.balanceStroops));
-    this.relayerSpendable.set(Number(a.spendableStroops));
-    this.relayerRunwayHours.set(a.runwayHours ?? -1);
-    this.relayerRunwaySubmissions.set(a.runwaySubmissions ?? -1);
-    this.relayerFeeRate.set(spend.ratePerHourStroops);
-    this.relayerAlertTier.set(tierRank(a.tier));
+  setOracleDeadLetterDepth(depth: number): void {
+    this.oracleDeadLetterDepth.set(depth);
   }
 
-  recordRelayerFee(feeStroops: bigint, successful: boolean): void {
-    const fee = Number(feeStroops);
-    this.relayerFeesTotal.labels({ outcome: successful ? "success" : "failure" }).inc(fee);
-    this.relayerTxFee.observe(fee);
+  recordRelayerBalance(assessment: BalanceAssessment): void {
+    this.relayerBalance.set(assessment.balanceStroops);
+    this.relayerSpendable.set(assessment.spendableStroops);
+    this.relayerRunwayHours.set(assessment.runwayHours ?? -1);
+    this.relayerRunwaySubmissions.set(assessment.runwaySubmissions ?? -1);
+    this.relayerFeeRate.set(assessment.feeSpendPerHourStroops);
+    this.relayerAlertTier.set(tierRank(assessment.tier));
   }
 
-  async observeSorobanRpc<T>(operation: string, call: () => Promise<T>): Promise<T> {
-    const startedAt = process.hrtime.bigint();
-    let outcome: Outcome = "success";
-    try {
-      return await call();
-    } catch (error) {
-      outcome = "failure";
-      throw error;
-    } finally {
-      const durationSeconds = Number(process.hrtime.bigint() - startedAt) / 1_000_000_000;
-      this.sorobanRpcDuration.labels({ operation, outcome }).observe(durationSeconds);
+  recordRelayerFeeSpend(summary: FeeSpendSummary): void {
+    this.relayerFeesPaid.inc({ outcome: summary.outcome }, summary.totalStroops);
+    this.relayerTxFee.observe({ outcome: summary.outcome }, summary.averageStroops);
+  }
+
+  async render(): Promise<string> {
+    if (this.pool) {
+      try {
+        const result = await this.pool.query(
+          "SELECT COUNT(*)::int AS count FROM claim_disputes WHERE status IN ('open', 'under_review')",
+        );
+        this.openDisputes.set(result.rows[0]?.count ?? 0);
+      } catch (error) {
+        this.logger.warn(`Failed to refresh open dispute gauge: ${(error as Error).message}`);
+      }
     }
-  }
-
-  async metrics(): Promise<string> {
-    await this.refreshDeadLetterDepth();
     return this.registry.metrics();
   }
 
-  /**
-   * Re-queries the dead-letter backlog on every scrape so the gauge never
-   * goes stale between polls. Swallows DB errors: a scrape must still
-   * succeed with the gauge's last-known value when Postgres is briefly down.
-   */
-  private async refreshDeadLetterDepth(): Promise<void> {
-    if (!this.pool) return;
-    try {
-      const { rows } = await this.pool.query<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM oracle_dead_letters WHERE replayed_at IS NULL`
-      );
-      this.oracleDeadLetterDepth.set(parseInt(rows[0]?.count ?? "0", 10));
-    } catch (error) {
-      this.logger.warn(
-        `Failed to refresh oracle dead-letter depth gauge: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-
-  get contentType(): string {
-    return this.registry.contentType;
+  middleware(): RequestHandler {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      const start = process.hrtime.bigint();
+      res.on("finish", () => {
+        const durationSeconds = Number(process.hrtime.bigint() - start) / 1e9;
+        const route = req.route?.path ?? req.path ?? "unknown";
+        this.recordHttpRequest(req.method, route, res.statusCode, durationSeconds);
+      });
+      next();
+    };
   }
 }
