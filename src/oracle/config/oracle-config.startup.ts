@@ -1,3 +1,4 @@
+import { validateEnv } from "../../config/env.schema";
 import { LoadedOracleConfig, loadOracleConfig } from "./oracle-feed-config";
 import {
   OracleConfigReport,
@@ -40,9 +41,18 @@ export function assertOracleConfigAtStartup(
   env: NodeJS.ProcessEnv = process.env,
   logger?: StartupLogger
 ): ValidatedOracleConfig {
+  let validatedEnv;
+  try {
+    validatedEnv = validateEnv(env);
+  } catch (error) {
+    throw new OracleConfigInvalidError(error instanceof Error ? error.message : String(error));
+  }
+
   let loaded: LoadedOracleConfig;
   try {
-    loaded = primeOracleConfigCache(loadOracleConfig(env));
+    loaded = primeOracleConfigCache(
+      loadOracleConfig(env, validatedEnv.ORACLE_FEED_CONFIG_PATH)
+    );
   } catch (error) {
     throw new OracleConfigInvalidError(error instanceof Error ? error.message : String(error));
   }
