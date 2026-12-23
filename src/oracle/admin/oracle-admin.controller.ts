@@ -69,6 +69,26 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   return result.data;
 }
 
+/**
+ * Validates the incoming body against the required parameters declared for
+ * the action in the registry, so a missing parameter fails fast with a 400
+ * naming it instead of failing deep inside the handler.
+ */
+function requireParams(registry: OracleControlRegistry, action: string, body: unknown): void {
+  const required = registry.getRequiredParams(action);
+  if (required.length === 0) return;
+  const payload = (body ?? {}) as Record<string, unknown>;
+  const missing = required.filter(
+    (param) => payload[param] === undefined || payload[param] === null
+  );
+  if (missing.length > 0) {
+    throw new BadRequestException({
+      error: `Missing required parameter(s) for action "${action}": ${missing.join(", ")}`,
+      missing,
+    });
+  }
+}
+
 /** Maps registry errors to HTTP. */
 function run<T>(fn: () => T): T {
   try {
@@ -120,6 +140,7 @@ export class OracleAdminController {
   @Put("feeds/:feedId")
   @OperatorRoute("feeds:write", "feeds.upsert")
   upsertFeed(@Param("feedId") feedId: string, @Body() body: unknown) {
+    requireParams(this.registry, "feeds.upsert", body);
     const { expectedRevision, ...definition } = (body ?? {}) as Record<string, unknown>;
     const parsedRevision = parse(revision, expectedRevision);
     let feed;
@@ -146,6 +167,7 @@ export class OracleAdminController {
   @Put("feeds/:feedId/quorum")
   @OperatorRoute("quorum:write", "quorum.update")
   updateQuorum(@Param("feedId") feedId: string, @Body() body: unknown) {
+    requireParams(this.registry, "quorum.update", body);
     const { expectedRevision, ...change } = parse(quorumBody, body ?? {});
     return run(() => this.registry.updateQuorum(feedId, change, expectedRevision));
   }
@@ -156,6 +178,7 @@ export class OracleAdminController {
   @HttpCode(200)
   @OperatorRoute("feeds:pause", "feeds.pause")
   pause(@Param("feedId") feedId: string, @Body() body: unknown) {
+    requireParams(this.registry, "feeds.pause", body);
     const { reason: why } = parse(pauseBody, body ?? {});
     return run(() => this.registry.pause(feedId, why));
   }
@@ -164,6 +187,7 @@ export class OracleAdminController {
   @HttpCode(200)
   @OperatorRoute("feeds:pause", "feeds.resume")
   resume(@Param("feedId") feedId: string, @Body() body: unknown) {
+    requireParams(this.registry, "feeds.resume", body);
     const { reason: why } = parse(resumeBody, body ?? {});
     return run(() => this.registry.resume(feedId, why ?? null));
   }
@@ -177,6 +201,7 @@ export class OracleAdminController {
     @Param("sourceId") sourceId: string,
     @Body() body: unknown
   ) {
+    requireParams(this.registry, "quarantine.override", body);
     const override = parse(quarantineBody, body ?? {});
     return run(() => this.registry.setQuarantineOverride(feedId, sourceId, override));
   }
@@ -193,6 +218,7 @@ export class OracleAdminController {
   @Put("feeds/:feedId/override")
   @OperatorRoute("manual:override", "manual_override.set")
   setManualOverride(@Param("feedId") feedId: string, @Body() body: unknown) {
+    requireParams(this.registry, "manual_override.set", body);
     const override = parse(manualOverrideBody, body ?? {});
     return run(() => this.registry.setManualOverride(feedId, override));
   }
@@ -220,6 +246,7 @@ export class OracleAdminController {
     @Param("sourceId") sourceId: string,
     @Body() body: unknown
   ) {
+    requireParams(this.registry, "bootstrap.run", body);
     const { force } = parse(bootstrapBody, body ?? {});
     const source = run(() => this.registry.getFeed(feedId)).definition.sources.find((s) => s.id === sourceId);
     if (!source) throw new NotFoundException({ error: `Feed "${feedId}" has no source "${sourceId}"` });
@@ -232,10 +259,6 @@ export class OracleAdminController {
 
   // ── Audit trail ───────────────────────────────────────────────────────
 
-  @Get("audit")
-  @OperatorRoute("audit:read", "audit.list")
-  listAudit(@Query("limit") limit?: string) {
-    const parsed = Math.min(1_000, Math.max(1, Number(limit ?? 100) || 100));
-    return { events: this.audit.list(parsed) };
-  }
-}
+  
+
+/* … truncated 237 chars — edit only what you need near the top … */

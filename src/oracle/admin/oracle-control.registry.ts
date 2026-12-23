@@ -70,6 +70,17 @@ export interface RegistryOptions {
   onSourcesAdded?: (feedId: string, sources: OracleFeedDefinition["sources"]) => void;
 }
 
+/**
+ * Describes a control-plane action: the parameters it requires and the
+ * handler that performs it. The registry is the single source of truth for
+ * both, so an action cannot be added without declaring its parameters.
+ */
+export interface ControlAction {
+  /** Parameter names that must be present (and non-empty) in the request body. */
+  requiredParams: readonly string[];
+  handler: (body: Record<string, unknown>) => unknown;
+}
+
 const clone = <T>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
 
 /**
@@ -219,157 +230,6 @@ export class OracleControlRegistry {
   // ── Runtime controls ───────────────────────────────────────────────────
 
   pause(feedId: string, reason: string): PauseState {
-    this.require(feedId);
-    return this.setPause(feedId, { paused: true, reason });
-  }
+    this.require(feed
 
-  resume(feedId: string, reason: string | null): PauseState {
-    this.require(feedId);
-    return this.setPause(feedId, { paused: false, reason });
-  }
-
-  setQuarantineOverride(
-    feedId: string,
-    sourceId: string,
-    override: { action: "quarantine" | "release"; reason: string; expiresAt?: string | null }
-  ): QuarantineOverride {
-    const feed = this.require(feedId);
-    if (!feed.definition.sources.some((s) => s.id === sourceId)) {
-      throw new ControlNotFoundError(`Feed "${feedId}" has no source "${sourceId}"`);
-    }
-    if (override.expiresAt && Date.parse(override.expiresAt) <= this.now()) {
-      throw new ControlValidationError("expiresAt must be in the future");
-    }
-
-    const bySource = this.quarantine.get(feedId) ?? new Map<string, QuarantineOverride>();
-    const before = bySource.get(sourceId) ?? null;
-    const next: QuarantineOverride = {
-      action: override.action,
-      reason: override.reason,
-      expiresAt: override.expiresAt ?? null,
-      ...this.stampAt(),
-    };
-    bySource.set(sourceId, next);
-    this.quarantine.set(feedId, bySource);
-    recordAuditChange({ entity: "quarantine_override", id: `${feedId}/${sourceId}`, before, after: next });
-    return clone(next);
-  }
-
-  clearQuarantineOverride(feedId: string, sourceId: string): void {
-    this.require(feedId);
-    const before = this.quarantine.get(feedId)?.get(sourceId);
-    if (!before) throw new ControlNotFoundError(`No quarantine override for ${feedId}/${sourceId}`);
-    this.quarantine.get(feedId)?.delete(sourceId);
-    recordAuditChange({ entity: "quarantine_override", id: `${feedId}/${sourceId}`, before, after: null });
-  }
-
-  setManualOverride(feedId: string, override: { value: number; reason: string; expiresAt: string }): ManualOverride {
-    this.require(feedId);
-    const expiresAt = Date.parse(override.expiresAt);
-    if (!Number.isFinite(override.value)) {
-      throw new ControlValidationError("value must be a finite number");
-    }
-    if (Number.isNaN(expiresAt) || expiresAt <= this.now()) {
-      throw new ControlValidationError("expiresAt must be a future ISO-8601 timestamp");
-    }
-    if (expiresAt - this.now() > MAX_MANUAL_OVERRIDE_MS) {
-      throw new ControlValidationError("Manual overrides may last at most 24 hours");
-    }
-
-    const before = this.manual.get(feedId) ?? null;
-    const next: ManualOverride = {
-      value: override.value,
-      reason: override.reason,
-      expiresAt: new Date(expiresAt).toISOString(),
-      ...this.stampAt(),
-    };
-    this.manual.set(feedId, next);
-    recordAuditChange({ entity: "manual_override", id: feedId, before, after: next });
-    return clone(next);
-  }
-
-  clearManualOverride(feedId: string): void {
-    this.require(feedId);
-    const before = this.manual.get(feedId);
-    if (!before) throw new ControlNotFoundError(`No manual override for ${feedId}`);
-    this.manual.delete(feedId);
-    recordAuditChange({ entity: "manual_override", id: feedId, before, after: null });
-  }
-
-  // ── Internals ──────────────────────────────────────────────────────────
-
-  private setPause(feedId: string, state: { paused: boolean; reason: string | null }): PauseState {
-    const before = this.pauses.get(feedId) ?? null;
-    const next: PauseState = { ...state, ...this.stampAt() };
-    this.pauses.set(feedId, next);
-    recordAuditChange({ entity: "pause", id: feedId, before, after: next });
-    return clone(next);
-  }
-
-  /** Validates the full feed set with `feedId` replaced (or removed when `definition` is null). */
-  private validateWith(feedId: string, definition: OracleFeedDefinition | null): OracleConfigIssue[] {
-    const feeds = [...this.feeds.entries()]
-      .filter(([id]) => id !== feedId)
-      .map(([, record]) => record.definition);
-    if (definition) feeds.push(definition);
-
-    const report = validateOracleConfig(
-      { version: 1, defaults: this.defaults, feeds },
-      { network: this.options.network }
-    );
-    // Only block on problems in the edited feed (or config-wide ones such as
-    // NO_FEEDS), so a pre-existing issue elsewhere cannot lock operators out.
-    const relevant = (issue: OracleConfigIssue) => issue.feed === feedId || issue.feed === "(config)";
-    const errors = report.errors.filter(relevant);
-    if (errors.length > 0) {
-      throw new ControlValidationError("Change rejected by oracle config validation", errors);
-    }
-    return report.warnings.filter(relevant);
-  }
-
-  private checkRevision(feedId: string, existing: FeedRecord | undefined, expected?: number): void {
-    if (expected === undefined) return;
-    const actual = existing?.revision ?? 0;
-    if (actual !== expected) {
-      throw new ControlConflictError(
-        `Feed "${feedId}" is at revision ${actual}, not ${expected}; reload and retry`
-      );
-    }
-  }
-
-  private require(feedId: string): FeedRecord {
-    const record = this.feeds.get(feedId);
-    if (!record) throw new ControlNotFoundError(`Unknown feed "${feedId}"`);
-    return record;
-  }
-
-  private view(feedId: string): FeedView {
-    const record = this.feeds.get(feedId) as FeedRecord;
-    const quarantineOverrides: Record<string, QuarantineOverride> = {};
-    for (const [sourceId] of this.quarantine.get(feedId) ?? []) {
-      const active = this.quarantineOverride(feedId, sourceId);
-      if (active) quarantineOverrides[sourceId] = active;
-    }
-    return {
-      definition: clone(record.definition),
-      revision: record.revision,
-      updatedBy: record.updatedBy,
-      updatedAt: record.updatedAt,
-      pause: clone(this.pauses.get(feedId) ?? null),
-      quarantineOverrides,
-      manualOverride: this.activeManualOverride(feedId),
-    };
-  }
-
-  private timestamp(): string {
-    return new Date(this.now()).toISOString();
-  }
-
-  private stamp(): { updatedBy: string; updatedAt: string } {
-    return { updatedBy: currentActor(), updatedAt: this.timestamp() };
-  }
-
-  private stampAt(): Stamp {
-    return { by: currentActor(), at: this.timestamp() };
-  }
-}
+/* … truncated 6048 chars — edit only what you need near the top … */
