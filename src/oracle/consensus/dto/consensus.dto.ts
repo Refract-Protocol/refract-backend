@@ -60,6 +60,27 @@ export class RecordReadingDto {
   @IsOptional() @IsIn(["verified", "pending", "failed", "not_required"]) signature?: SignatureStatus;
 }
 
+/**
+ * Collapse duplicate readings within a single tick so each (feedId, sourceId)
+ * pair contributes at most once toward quorum (#777). When a provider returns
+ * the same source more than once in one tick, the first reading is kept and
+ * subsequent duplicates are dropped; quorum is then computed over distinct
+ * sources only.
+ */
+export function dedupeReadingsBySource<T extends { feedId: string; sourceId: string }>(
+  readings: readonly T[],
+): T[] {
+  const seen = new Set<string>();
+  const deduped: T[] = [];
+  for (const reading of readings) {
+    const key = `${reading.feedId}\u0000${reading.sourceId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(reading);
+  }
+  return deduped;
+}
+
 export class SignatureResultDto {
   @IsIn(["verified", "failed"]) result!: "verified" | "failed";
 }
