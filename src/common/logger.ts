@@ -16,3 +16,12 @@ export const winstonLogger = WinstonModule.createLogger({
   ),
   transports: [new winston.transports.Console()],
 });
+
+/**
+ * Emits a warning through the shared logger. Exposed as a small helper so
+ * callers (e.g. the leader elector) can report non-fatal failures without
+ * depending on the Nest `Logger` instance directly.
+ */
+export function logWarning(message: string, context?: string): void {
+  winstonLogger.warn(message, context);
+}
