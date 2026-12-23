@@ -93,6 +93,7 @@ export class SubmissionRejectedError extends Error {
     readonly status: number,
     readonly code: string | undefined,
     message: string,
+    readonly body?: unknown,
   ) {
     super(message);
     this.name = "SubmissionRejectedError";
@@ -179,6 +180,7 @@ export class RefractSubmissionClient {
         response.status,
         body?.code,
         body?.error ?? body?.message ?? `Submission failed with HTTP ${response.status}`,
+        body,
       );
     }
     return body;

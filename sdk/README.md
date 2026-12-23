@@ -27,6 +27,22 @@ const result = await client.submit({
 on success. It throws `SubmissionRejectedError` (with `status` and, if the
 server provided one, `code`) on any non-2xx response.
 
+## Handling rejected submissions
+
+```ts
+import { RefractSubmissionClient, SubmissionRejectedError } from "./submission-client";
+
+try {
+  await client.submit({ coverageType: "StablecoinDepeg", value: "0.9998" });
+} catch (err) {
+  if (err instanceof SubmissionRejectedError) {
+    console.error("Rejected:", err.status, err.code, err.body);
+  } else {
+    throw err; // transport or other failure
+  }
+}
+```
+
 To sign a reading without sending it (for tests or offline signing), call
 `client.sign(reading)` instead — it returns the same signed payload `submit`
 would POST, without making a network request.
