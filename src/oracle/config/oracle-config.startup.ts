@@ -1,4 +1,4 @@
-import { isSandboxMode } from "../../config/configuration";
+import { validateEnv } from "../../config/env.schema";
 import { LoadedOracleConfig, loadOracleConfig } from "./oracle-feed-config";
 import {
   OracleConfigReport,
@@ -43,7 +43,10 @@ export function assertOracleConfigAtStartup(
 ): ValidatedOracleConfig {
   let loaded: LoadedOracleConfig;
   try {
-    loaded = primeOracleConfigCache(loadOracleConfig(env));
+    // The path comes from the validated environment, so a malformed value stops
+    // startup with a message naming the variable.
+    const { ORACLE_FEEDS_FILE } = validateEnv(env);
+    loaded = primeOracleConfigCache(loadOracleConfig({ ...env, ORACLE_FEEDS_FILE }));
   } catch (error) {
     throw new OracleConfigInvalidError(error instanceof Error ? error.message : String(error));
   }
@@ -54,7 +57,7 @@ export function assertOracleConfigAtStartup(
   });
   const summary = formatReport(report, loaded.origin);
   const strict = truthy(env.ORACLE_CONFIG_STRICT);
-  const sandbox = isSandboxMode(env);
+  const sandbox = truthy(env.SANDBOX_MODE);
 
   if (report.errors.length > 0 && !sandbox) {
     throw new OracleConfigInvalidError(

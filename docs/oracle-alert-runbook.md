@@ -37,8 +37,8 @@ any Nest module in this snapshot, so their alerts cannot fire here. See
 - **Meaning:** The feed has stopped updating, or every upstream source for that
   coverage is failing. Claim decisions for this coverage are being made on old
   data, so a valid claim could be withheld or a bad one paid.
-- **Check first:** `refract_oracle_ticks_total{outcome="provider_error"}`,
-  then the oracle scheduler logs for `Oracle refresh failed`.
+- **Check first:** `refract_oracle_checks_total{outcome="failure"}` for the
+  coverage, then the oracle scheduler logs for `Oracle refresh failed`.
   Full steps are in [`docs/runbooks/oracle-incidents.md` §1](runbooks/oracle-incidents.md#1-feed-is-stale).
 - **Control:** No pause or breaker control is implemented in this snapshot. If
   the staleness is real and not transient, stop claim settlement by scaling the

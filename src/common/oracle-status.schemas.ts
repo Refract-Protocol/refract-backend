@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { OracleReading } from "../oracle/oracle-reading";
+import { SEVERITIES } from "../oracle/oracle-reading";
 
 /** Bumped whenever a response shape changes incompatibly. */
 export const ORACLE_STATUS_API_VERSION = "v1";
@@ -104,17 +104,6 @@ export const feedHistoryResponseSchema = z
   })
   .strict();
 
-/** Response of `GET /api/v1/oracle/status`. */
-export const oracleStatusResponseSchema = z
-  .object({
-    /** One plain-language sentence: the overall status and, when degraded, what is failing. */
-    summary: z.string().min(1),
-    /** Reading shape is owned by `OracleReading`. */
-    readings: z.array(z.custom<OracleReading>((value) => typeof value === "object" && value !== null)),
-  })
-  .strict();
-
-export type OracleStatusResponse = z.infer<typeof oracleStatusResponseSchema>;
 export type FeedSummary = z.infer<typeof feedSummarySchema>;
 export type FeedDetailResponse = z.infer<typeof feedDetailResponseSchema>;
 export type FeedListResponse = z.infer<typeof feedListResponseSchema>;

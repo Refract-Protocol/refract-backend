@@ -27,6 +27,7 @@ import {
   OracleControlRegistry,
 } from "./oracle-control.registry";
 import {
+  ControlParamsInterceptor,
   OperatorRequest,
   OperatorRoute,
   OracleAuditInterceptor,
@@ -89,7 +90,7 @@ function run<T>(fn: () => T): T {
  */
 @Controller("api/v1/oracle/admin")
 @UseGuards(OracleOperatorGuard)
-@UseInterceptors(OracleAuditInterceptor)
+@UseInterceptors(OracleAuditInterceptor, ControlParamsInterceptor)
 export class OracleAdminController {
   constructor(
     private readonly registry: OracleControlRegistry,

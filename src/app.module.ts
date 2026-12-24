@@ -46,6 +46,15 @@ import { EventsModule } from './events/events.module';
 import { MetricsModule } from './metrics/metrics.module';
 import { destroyHttpJsonAgents } from './oracle/adapters/http-json';
 
+/**
+ * Sandbox mode lets the full API run with zero external dependencies
+ * (no Postgres, Redis, or Soroban RPC) using in-memory/mocked backing
+ * services. It is a contributor-onboarding tool only and must never be
+ * used in a deployed environment.
+ */
+export const isSandboxMode = (): boolean =>
+  (process.env.SANDBOX_MODE ?? '').toLowerCase() === 'true';
+
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, load: [configuration] }),

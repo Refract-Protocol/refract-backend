@@ -480,9 +480,6 @@ npx ts-node scripts/oracle-config-lint.ts --file oracle-feeds.json --network mai
 # exit codes: 0 valid, 1 invalid, 2 usage error or malformed file
 ```
 
-Each problem is printed on its own line, feed first:
-`<feed id, feeds[i], or (config)>: <field>: <reason>`.
-
 Errors (startup refuses to continue):
 
 | Code | Meaning |
@@ -494,7 +491,6 @@ Errors (startup refuses to continue):
 | `TRUST_MODE_QUORUM_CONFLICT` | `single_source` with `minSources` > 1 |
 | `SINGLE_SOURCE_ON_MAINNET` / `MOCK_SOURCE_ON_MAINNET` | A claim-settling feed on mainnet that trusts one source or uses synthetic data |
 | `MISSING_SOURCE_WEIGHT` / `OPERATOR_CONTROLS_QUORUM` | `weighted_quorum` without positive weights, or one operator holding more than half the weight |
-| `UNKNOWN_TOP_LEVEL_KEY` | A top-level key other than `version`, `defaults`, or `feeds`. In a config file this is caught while parsing, so the lint exits 2 |
 | `NO_FEEDS`, `NO_ENABLED_SOURCES`, `DUPLICATE_FEED_ID`, `DUPLICATE_SOURCE_ID`, `UNKNOWN_ADAPTER`, `UNKNOWN_COVERAGE_TYPE`, `POLL_INTERVAL_TOO_SHORT`, `DEVIATION_OUT_OF_RANGE` | Structural mistakes |
 
 Warnings (logged, or fatal with `ORACLE_CONFIG_STRICT=true` / `--strict`):

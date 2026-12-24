@@ -1,7 +1,6 @@
 import { EventEmitter } from "events";
 import { Logger } from "@nestjs/common";
 import Redis, { RedisOptions } from "ioredis";
-import { isSandboxMode } from "../config/configuration";
 import { OracleReading } from "./oracle-reading";
 import { ProcessRole } from "../runtime/process-role";
 
@@ -194,7 +193,7 @@ export function createReadingBus(
   env: NodeJS.ProcessEnv = process.env,
   connect: (cfg: { url?: string; options?: RedisOptions }) => RedisLike = defaultConnect
 ): ReadingBus {
-  const sandbox = isSandboxMode(env);
+  const sandbox = (env.SANDBOX_MODE ?? "").toLowerCase() === "true";
   const redis = sandbox ? null : redisOptionsFromEnv(env);
   if (!redis) {
     if (role !== "all") {

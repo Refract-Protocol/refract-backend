@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   CallHandler,
   CanActivate,
   ExecutionContext,
@@ -19,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import { Observable, catchError, tap, throwError } from "rxjs";
 import { FixedWindowLimiter, OperatorRateLimits } from "./actor-rate-limiter";
 import { AuditContext, OracleAuditEvent, OracleAuditLog, runWithAuditContext } from "./oracle-audit";
+import { ControlAction, missingControlParams } from "./oracle-control.registry";
 import {
   OperatorAuthError,
   OperatorAuthenticator,
@@ -37,7 +39,7 @@ const ACTION_KEY = "oracle:operator:action";
  * trail records the call as `action`. The guard denies any handler without
  * this metadata, so a new route cannot ship unauthenticated by accident.
  */
-export function OperatorRoute(permission: OraclePermission, action: string): MethodDecorator {
+export function OperatorRoute(permission: OraclePermission, action: ControlAction): MethodDecorator {
   return applyDecorators(SetMetadata(PERMISSION_KEY, permission), SetMetadata(ACTION_KEY, action));
 }
 
@@ -257,5 +259,30 @@ export class OracleAuditInterceptor implements NestInterceptor {
           .subscribe(subscriber)
       )
     );
+  }
+}
+
+/**
+ * Rejects a request that lacks a parameter its action requires (see
+ * CONTROL_ACTIONS) with a 400 naming it, before the handler runs. List it
+ * after OracleAuditInterceptor so the rejection is audited.
+ */
+@Injectable()
+export class ControlParamsInterceptor implements NestInterceptor {
+  constructor(private readonly reflector: Reflector) {}
+
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    const action = this.reflector.get<ControlAction | undefined>(ACTION_KEY, context.getHandler());
+    if (!action) return next.handle();
+
+    const missing = missingControlParams(action, context.switchToHttp().getRequest<OperatorRequest>().body);
+    if (missing.length > 0) {
+      throw new BadRequestException({
+        code: "MISSING_PARAMETER",
+        error: `Action "${action}" is missing required parameter(s): ${missing.join(", ")}`,
+        issues: missing.map((name) => `${name}: Required`),
+      });
+    }
+    return next.handle();
   }
 }
