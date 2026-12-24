@@ -1,6 +1,6 @@
 import { Controller, Get } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
-import { OracleReading } from "./oracle-reading";
+import { OracleStatusResponse } from "../common/oracle-status.schemas";
 import { OracleService } from "./oracle.service";
 import { OracleStatusSchema } from "../common/oracle-status.schemas";
 
@@ -28,7 +28,7 @@ export class OracleController {
   @Get("status")
   @ApiOperation({ summary: "Read current oracle values" })
   @ApiResponse({ status: 200, description: "Current oracle readings" })
-  async getStatus(): Promise<{ readings: OracleReading[] }> {
+async getStatus(): Promise<OracleStatusResponse> {
     const readings = await this.oracleService.checkAll();
     return OracleStatusSchema.parse({ readings });
   }

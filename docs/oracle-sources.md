@@ -74,6 +74,83 @@ Bounds and maximum allowed age for each metric are defined in `METRIC_SPECS`:
 | `protocol.tvl.change_24h_pct` | percent | 4 | -100 | 1 000 | 6 h |
 | `stellar.ledger.latest` | ledger | 0 | 1 | MAX_SAFE_INTEGER | 2 min |
 
+## Feed configuration schema
+
+Feed configuration is typed in `src/oracle/config/oracle-feed-config.ts` and
+validated by `src/oracle/config/oracle-config.validator.ts`. The validator is
+strict: unknown fields are rejected, so only the fields listed below are
+accepted.
+
+### Top-level object
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `version` | `number` | yes | — | Must equal `1` (`CONFIG_VERSION`). |
+| `defaults` | `FeedDefaults` | no | `FEED_DEFAULTS` | Per-feed defaults merged into every feed by `resolveFeeds()`. |
+| `feeds` | `FeedConfig[]` | yes | — | Non-empty array of feed definitions. |
+
+### `defaults` (`FeedDefaults`)
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `pollIntervalMs` | `number` | no | `FEED_DEFAULTS.pollIntervalMs` | Positive integer; how often adapters are polled. |
+| `freshnessWindowMs` | `number` | no | `FEED_DEFAULTS.freshnessWindowMs` | Positive integer; observations older than this are dropped. |
+| `quorum.minSources` | `number` | no | `FEED_DEFAULTS.quorum.minSources` | Positive integer; minimum agreeing sources for corroboration. |
+| `quorum.maxDeviationBps` | `number` | no | `FEED_DEFAULTS.quorum.maxDeviationBps` | Non-negative integer; maximum spread in basis points before a feed is `divergent`. |
+| `publish.mode` | `string` | no | `FEED_DEFAULTS.publish.mode` | One of the allowed publish modes (`PublishMode`). |
+| `publish.minIntervalMs` | `number` | no | `FEED_DEFAULTS.publish.minIntervalMs` | Non-negative integer; minimum time between publishes. |
+| `settlesClaims` | `boolean` | no | `FEED_DEFAULTS.settlesClaims` | Whether the feed settles claims. |
+
+### `feeds[]` (`FeedConfig`)
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `id` | `string` | yes | — | Non-empty, unique feed identifier. |
+| `coverageType` | `string` | yes | — | One of the allowed coverage types (`CoverageType`). |
+| `trustMode` | `string` | yes | — | One of the allowed trust modes (`TrustMode`). |
+| `pollIntervalMs` | `number` | no | `defaults.pollIntervalMs` | Positive integer; overrides the default. |
+| `freshnessWindowMs` | `number` | no | `defaults.freshnessWindowMs` | Positive integer; overrides the default. |
+| `quorum` | `object` | no | `defaults.quorum` | See `quorum` below. |
+| `sources` | `FeedSourceConfig[]` | yes | — | Non-empty array of source definitions. |
+| `publish` | `object` | no | `defaults.publish` | See `publish` below. |
+| `settlesClaims` | `boolean` | no | `defaults.settlesClaims` | Overrides the default. |
+
+### `feeds[].quorum`
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `minSources` | `number` | no | `defaults.quorum.minSources` | Positive integer. |
+| `maxDeviationBps` | `number` | no | `defaults.quorum.maxDeviationBps` | Non-negative integer. |
+
+### `feeds[].sources[]` (`FeedSourceConfig`)
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `id` | `string` | yes | — | Non-empty, unique source identifier within the feed. |
+| `adapter` | `string` | yes | — | Must be one of `KNOWN_ADAPTERS` (`coingecko`, `defillama`, `horizon`). |
+| `operator` | `string` | no | — | Optional operator identifier. |
+| `params` | `Record<string, unknown>` | no | — | Adapter-specific parameters. |
+| `enabled` | `boolean` | no | `true` | Disabled sources are ignored during corroboration. |
+| `weight` | `number` | no | `1` | Positive number used when weighting sources. |
+
+### `feeds[].publish`
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `mode` | `string` | no | `defaults.publish.mode` | One of the allowed publish modes (`PublishMode`). |
+| `minIntervalMs` | `number` | no | `defaults.publish.minIntervalMs` | Non-negative integer. |
+
+### Defaults and resolution
+
+`FEED_DEFAULTS` in `src/oracle/config/oracle-feed-config.ts` supplies the
+default values for every optional field above. `resolveFeeds()` merges
+`defaults` into each feed and then applies per-feed overrides, so a feed only
+needs to specify `id`, `coverageType`, `trustMode` and `sources` when the
+defaults are acceptable.
+
+Example config: [`docs/oracle-feeds.example.json`](./oracle-feeds.example.json).
+Validate it with `npm run oracle:config-lint`.
+
 ## Configuration
 
 All endpoints are environment variables (see `.env.example`). No adapter

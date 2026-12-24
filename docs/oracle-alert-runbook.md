@@ -1,5 +1,9 @@
 # Oracle Alert Runbook
 
+> **Last verified against:** commit `cmxs0le7` (current `main` snapshot) —
+> admin routes cross-checked against `src/oracle/admin/oracle-admin.controller.ts`
+> and scripts against `scripts/`. Re-verify this note whenever either changes.
+
 Alert titles below are the exact strings passed to `AlertingService.emit()`
 (`src/alerting/alerting.service.ts`). `AlertingService` itself emits no named
 alerts; it logs whatever its callers pass. `critical` is logged at `error`,
@@ -45,6 +49,18 @@ any Nest module in this snapshot, so their alerts cannot fire here. See
   backend's claim scheduler down or halting the deployment, and restart it only
   after the feed is fresh again. Do not settle claims on the stale value. The
   manual pause is in [`oracle-incidents.md` §5](runbooks/oracle-incidents.md#5-restore-normal-operation-after-a-pause).
+- **Ops tooling:** The former `scripts/oracle-pause.ts` and the
+  `POST /oracle/admin/pause` route were removed; there is no replacement
+  endpoint. Use the manual pause procedure above. For inspection and
+  dead-letter replay, use the current scripts:
+  - `npx ts-node scripts/oracle-ops.ts --help` — inspect feed state, source
+    health, and reconciliation runs.
+  - `npx ts-node scripts/replay-oracle-dead-letters.ts --help` — replay
+    dead-lettered oracle events after the feed is healthy again.
+  - Admin HTTP routes live in `src/oracle/admin/oracle-admin.controller.ts`
+    (e.g. `GET /oracle/admin/status`, `GET /oracle/admin/events`,
+    `POST /oracle/admin/reconcile`). Confirm the exact paths there before
+    calling them; do not rely on older runbook revisions.
 
 ### Oracle feed divergent
 
@@ -78,7 +94,10 @@ any Nest module in this snapshot, so their alerts cannot fire here. See
 - **First response:** Find `Oracle chain reconciliation failed: <message>` in the
   logs, and the run in `oracle_reconciliation_runs`. Fix the cause (usually RPC
   or database access), then wait for the next run. Do not treat a missing run as
-  "no drift".
+  "no drift". To trigger a run by hand, use
+  `npx ts-node scripts/oracle-ops.ts reconcile --help` (the old
+  `scripts/reconcile-oracle.ts` was removed) or the reconcile route in
+  `src/oracle/admin/oracle-admin.controller.ts`.
 
 ### Oracle reconciliation read truncated
 
@@ -86,7 +105,9 @@ any Nest module in this snapshot, so their alerts cannot fire here. See
 - **Meaning:** The on-chain read stopped at `ORACLE_RECONCILIATION_MAX_ENTRIES`.
   Older entries in the window were not compared.
 - **First response:** Treat the window as partly unchecked. Raise
-  `ORACLE_RECONCILIATION_MAX_ENTRIES` or shorten the lookback, then re-run.
+  `ORACLE_RECONCILIATION_MAX_ENTRIES` or shorten the lookback, then re-run via
+  `npx ts-node scripts/oracle-ops.ts reconcile --help` (the former
+  `scripts/reconcile-oracle.ts` was removed).
 
 ### Oracle drift: `<driftClass>`
 
@@ -150,7 +171,17 @@ identifiers. Raw source URLs and flight numbers are never used as labels.
 - **Reconciler not wired:** `OracleChainReconciler` is not registered in any Nest
   module, so the reconciliation and drift alerts above do not fire in this snapshot.
 - **Pause control:** No operator pause endpoint exists yet. The threat model
-  lists an operator pause for payout-triggering values as an open P1 item.
+  lists an operator pause for payout-triggering values as an open P1 item. The
+  previously documented `POST /oracle/admin/pause` route and
+  `scripts/oracle-pause.ts` were removed with no replacement; use the manual
+  pause procedure in [`oracle-incidents.md` §5](runbooks/oracle-incidents.md#5-restore-normal-operation-after-a-pause).
+- **Dead-letter replay:** The old `scripts/replay-dead-letters.ts` was renamed to
+  `scripts/replay-oracle-dead-letters.ts`. Use the new path; the old one no
+  longer exists.
 - **Breaker reset:** No circuit breaker is wired in this snapshot, so there is
   no breaker state to reset.
 - **Quorum:** No quorum check exists, so no quorum alert is emitted.
+- **Script inventory:** The only oracle ops scripts in `scripts/` are
+  `oracle-ops.ts` and `replay-oracle-dead-letters.ts`. Any other script name in
+  older runbook revisions (e.g. `oracle-pause.ts`, `reconcile-oracle.ts`,
+  `replay-dead-letters.ts`) was renamed or removed.

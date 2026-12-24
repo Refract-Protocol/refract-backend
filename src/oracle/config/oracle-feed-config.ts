@@ -73,8 +73,18 @@ const feedSchema = z
 const KNOWN_TOP_LEVEL_KEYS = ["version", "defaults", "feeds"] as const;
 
 /**
+ * Free-form metadata keys are exempt from the unknown-key check: their contents
+ * are opaque to the loader and may carry arbitrary user-defined keys. Only
+ * `source.params` is currently free-form; everything else is strict.
+ */
+const FREE_FORM_KEYS = ["params"] as const;
+
+/**
  * Rejects unknown top-level keys with a message naming the offending key and,
  * when the document is a feed list, the feed id it was found on.
+ *
+ * Note: unknown keys inside free-form metadata (e.g. `source.params`) are
+ * intentionally exempt — those objects are opaque and may hold arbitrary keys.
  */
 function checkTopLevelKeys(raw: unknown, ctx: z.RefinementCtx): void {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return;
@@ -92,7 +102,7 @@ function checkTopLevelKeys(raw: unknown, ctx: z.RefinementCtx): void {
     ctx.addIssue({
       code: "custom",
       path: [key],
-      message: `unknown top-level key "${key}"${where}`,
+      message: `unknown top-level key "${key}"${where} (keys inside free-form metadata such as source "params" are exempt)`,
     });
   }
 }
@@ -223,7 +233,14 @@ export class OracleConfigParseError extends Error {
   }
 }
 
-/** Parses and structurally checks a config document. Semantic rules live in the validator. */
+/**
+ * Parses and structurally checks a config document. Semantic rules live in the validator.
+ *
+ * Unknown keys at the top level and on each feed/source/quorum/publish object are
+ * rejected (the schemas are `.strict()`), and the resulting error names `origin`
+ * (the config file path) plus every offending key. Unknown keys inside free-form
+ * metadata (e.g. `source.params`) are exempt and allowed.
+ */
 export function parseOracleConfig(raw: unknown, origin: string): OracleConfigFile {
   const result = oracleConfigSchema.safeParse(raw);
   if (!result.success) {

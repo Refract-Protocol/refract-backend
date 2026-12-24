@@ -35,22 +35,20 @@
       "pollIntervalMs": 300000,
       "freshnessWindowMs": 900000,
       "sources": [
-        { "id": "defillama-tvl", "adapter": "defillama", "params": { "protocolSlug": "aave" } }
+        { "id": "defillama-tvl", "adapter": "defillama", "operator": "defillama", "params": { "protocolSlug": "aave" } }
       ]
     },
     {
       "id": "liquidation-shield",
       "coverageType": "LiquidationShield",
       "trustMode": "single_source",
-      "settlesClaims": false,
-      "sources": [{ "id": "mock-liquidations", "adapter": "mock" }]
+      "sources": [{ "id": "mock-liquidations", "adapter": "mock", "operator": "mock" }]
     },
     {
       "id": "flight-delay",
       "coverageType": "FlightDelay",
       "trustMode": "single_source",
-      "settlesClaims": false,
-      "sources": [{ "id": "mock-flights", "adapter": "mock" }]
+      "sources": [{ "id": "mock-flights", "adapter": "mock", "operator": "mock" }]
     }
   ]
 }
