@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { Agent as HttpAgent } from "http";
 import { Agent as HttpsAgent } from "https";
 import axios, { AxiosInstance } from "axios";
+import { CORRELATION_ID_HEADER, getOrCreateCorrelationId } from "../../common/correlation-id.middleware";
 import { ObservationEvidence } from "./source-adapter";
 import http from 'node:http';
 import https from 'node:https';
@@ -95,6 +96,36 @@ function requestOnce<T>(
           });
         });
       },
+/**
+ * Shared GET-JSON helper for adapters. Reads the body as text so the exact
+ * bytes can be hashed for the evidence trail before parsing.
+ */
+export async function getJsonWithEvidence<T>(
+  url: string,
+  params: Record<string, string | number | boolean> | undefined,
+  timeoutMs: number,
+  http: AxiosInstance = sharedHttpClient,
+): Promise<JsonResponse<T>> {
+  const correlationId = getOrCreateCorrelationId();
+  const res = await http
+    .get<string>(url, {
+      params,
+      timeout: timeoutMs,
+      responseType: "text",
+      transformResponse: (body: unknown) => body,
+      validateStatus: () => true,
+      headers: { [CORRELATION_ID_HEADER]: correlationId },
+    })
+    .catch((err: unknown) => {
+      throw classifyTransportError(err);
+    });
+  const body = typeof res.data === "string" ? res.data : JSON.stringify(res.data);
+  if (res.status < 200 || res.status >= 300) {
+    throw new HttpJsonError(
+      "http",
+      `upstream responded ${res.status}: ${body.slice(0, EXCERPT_CHARS)}`,
+      res.status,
+      body.slice(0, EXCERPT_CHARS),
     );
 
     if (options.timeoutMs !== undefined) {

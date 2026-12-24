@@ -58,6 +58,7 @@ export class LeaderElector implements OnModuleInit, OnApplicationShutdown {
   private backoffMs: number;
   private fencingToken: number | null = null;
   private leaseDeadline = 0;
+  private lastElectionError: string | null = null;
 
   constructor(
     private readonly configService: ConfigService,
@@ -158,6 +159,7 @@ export class LeaderElector implements OnModuleInit, OnApplicationShutdown {
     this.fencingToken = await this.redis().incr(FENCING_EPOCH_KEY);
     this.leaseDeadline = startedAt + this.leaseTtlMs;
     this.metrics.setOracleLeader(true);
+    this.lastElectionError = null;
     this.logger.log(
       `Acquired oracle leadership (fencing token ${this.fencingToken}, instance=${this.instanceId})`,
     );
@@ -193,6 +195,12 @@ export class LeaderElector implements OnModuleInit, OnApplicationShutdown {
     const message = (error as Error).message;
     if (this.fencingToken !== null) {
       this.stepDown(`Redis unavailable: ${message}`);
+    }
+    if (this.lastElectionError !== message) {
+      this.lastElectionError = message;
+      this.logger.warn(
+        `Oracle leader election failed (key=${LEASE_KEY}, instance=${this.instanceId}): ${message}`,
+      );
     }
     this.alerting.emit('critical', 'Oracle leader election Redis failure', message, {
       instanceId: this.instanceId,
