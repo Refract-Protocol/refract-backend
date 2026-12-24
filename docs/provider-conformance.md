@@ -14,28 +14,121 @@ admission gate, so both use one definition of "compliant".
 
 ## Running the checks
 
-Implement the adapter contract:
+There is no packaged conformance CLI. `runConformance` is a library call, so
+you run it from a short script against your own adapter. Then run the replay
+scenarios and the feed config lint, which apply the same rules the backend
+enforces at startup and during consensus. Every command below runs offline,
+from the repo root, after `npm install`. None of them needs Postgres, Redis,
+or `SANDBOX_MODE`.
+
+### Running the checks locally
+
+**1. Adapter conformance (`runConformance`).** Save this as
+`conformance-check.local.ts` in the repo root and swap in your adapter and
+signature verifier:
 
 ```ts
 import { ProviderAdapter, runConformance } from "./src/oracle/source-conformance";
 
 const adapter: ProviderAdapter = {
   async fetch(coverageType) {
-    // Return a submission for the coverage type, or reject with an Error.
-    return { coverageType, value: 0.9998, timestamp: Date.now(), nonce: "n-1", signature: "..." };
+    // Call your provider here, or return a canned fixture to run offline.
+    return { coverageType, value: 0.9998, timestamp: Date.now(), nonce: `n-${coverageType}`, signature: "..." };
   },
 };
 
-const report = await runConformance("my-source", adapter, {
+runConformance("my-source", adapter, {
   coverageTypes: ["StablecoinDepeg"],
   verifySignature: (submission) => verifyWithYourKey(submission),
   now: Date.now(),
+}).then((report) => {
+  console.log(JSON.stringify(report, null, 2));
+  process.exitCode = report.passed ? 0 : 1;
 });
 ```
 
-The runner makes no network calls of its own. Requests go only to your
-adapter, so you can run it offline against fixtures by returning canned
-submissions.
+```bash
+npx ts-node conformance-check.local.ts
+```
+
+A passing run exits `0` and prints a report with `"passed": true` at the top
+level and on every entry in `checks`:
+
+```json
+{
+  "reportVersion": 1,
+  "specVersion": "1.0.0",
+  "sourceId": "my-source",
+  "passed": true,
+  "checks": [
+    { "id": "adapter_timeout", "passed": true, "detail": "adapter responded in time" },
+    { "id": "schema", "passed": true, "detail": "submissions match the declared schema" },
+    { "id": "units_scale", "passed": true, "detail": "StablecoinDepeg: value scales to a safe integer" },
+    ...
+  ]
+}
+```
+
+A failing run exits `1`. Failures appear in the report itself: find the
+entries in `checks` with `"passed": false` and read their `detail`, which
+holds the first failure for that check. For example, a value with too many
+decimal places gives:
+
+```json
+{ "id": "units_scale", "passed": false,
+  "detail": "StablecoinDepeg: value 0.99981234567 has more precision than the on-chain scale; would be silently rounded" }
+```
+
+Go by `passed`, not by the wording of `detail`. A passing check's `detail`
+can describe the condition it checked for. For example, `replay` reports
+"nonce … was already used" even when it passed. The [Checks](#checks)
+table lists what each `id` enforces.
+
+**2. Replay scenarios.** These run recorded provider behaviour (outages,
+5xx responses, clock skew, malformed payloads, diverging values) through the
+consensus pipeline:
+
+```bash
+npx ts-node scripts/oracle-scenario.ts --list         # names of the bundled scenarios
+npx ts-node scripts/oracle-scenario.ts source-5xx     # run one scenario
+```
+
+Scenarios live in `test/oracle/replay/scenarios/`. A passing run exits `0`
+and prints the scenario's decisions as JSON on stdout, one per tick, each with
+`action`, `reason`, and a per-source `status` (`ok`, `http_5xx`, and so on).
+When a decision differs from the scenario's `expect` list, or the scenario
+name or fixture is bad, the script prints one line to stderr and exits `1`:
+
+```
+oracle-scenario failed: Scenario "baseline-pay" tick 120000: expected no_action, got pay (triggered)
+```
+
+The tick is the offset in milliseconds from the scenario start.
+
+**3. Feed config lint.** This checks the feed and quorum config that
+registers your source, using the backend's startup rules:
+
+```bash
+npx ts-node scripts/oracle-config-lint.ts --file docs/oracle-feeds.example.json --network testnet
+npx ts-node scripts/oracle-config-lint.ts --file path/to/your-feeds.json --network mainnet --strict
+```
+
+A passing run prints a summary line and `OK`:
+
+```
+Oracle feed config (file docs/oracle-feeds.example.json): 5 feed(s), 0 error(s), 1 warning(s)
+  warning: SINGLE_SOURCE [smart-contract-risk] Feed trusts one source with no corroboration
+OK
+```
+
+Each finding is printed as `error:` or `warning:` with a code and the feed id
+in brackets, followed by `FAILED`. Exit codes:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | No errors. With `--strict`, no warnings either. |
+| `1` | Findings. Errors always fail; warnings fail only with `--strict`. |
+| `2` | Usage error, or the config file is missing or malformed. |
 
 ## Running conformance checks locally
 
