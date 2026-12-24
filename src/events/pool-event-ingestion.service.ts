@@ -8,6 +8,8 @@ import { SorobanRpcClient } from "../stellar/soroban-rpc.client";
 
 const POLL_INTERVAL_MS = 10_000;
 const EVENT_PAGE_SIZE = 100;
+const EVENT_COLUMNS_PER_ROW = 13;
+const MAX_EVENT_INSERT_ROWS = Math.min(1000, Math.floor(65535 / EVENT_COLUMNS_PER_ROW));
 
 type PoolEventType = "POLICY_PURCHASED" | "CAPITAL_PROVIDED" | "CAPITAL_WITHDRAWN" | "CLAIM_SETTLED";
 
@@ -195,6 +197,7 @@ export class PoolEventIngestionService implements OnModuleDestroy {
       if (normalizedEvents.length > 0) {
         await this.insertEvents(client, normalizedEvents);
       }
+      await this.insertEvents(client, normalizedEvents);
 
       const isFullPage = response.events.length === EVENT_PAGE_SIZE;
       const nextCursor = isFullPage ? response.events[response.events.length - 1].pagingToken : null;
@@ -228,41 +231,44 @@ export class PoolEventIngestionService implements OnModuleDestroy {
       : { startLedger: Number(checkpoint.next_start_ledger) };
   }
 
-  private async insertEvents(client: PoolClient, events: NormalizedPoolEvent[]): Promise<void> {
-    const params: unknown[] = [];
-    const valueClauses: string[] = [];
+private async insertEvents(client: PoolClient, events: NormalizedPoolEvent[]): Promise<void> {
+    for (let offset = 0; offset < events.length; offset += MAX_EVENT_INSERT_ROWS) {
+      const chunk = events.slice(offset, offset + MAX_EVENT_INSERT_ROWS);
+      const params: unknown[] = [];
+      const placeholders = chunk.map((event, rowIndex) => {
+        const base = rowIndex * EVENT_COLUMNS_PER_ROW;
+        params.push(
+          event.eventId,
+          event.cursor,
+          event.contractId,
+          event.eventType,
+          event.ledger,
+          event.txHash,
+          event.ledgerClosedAt,
+          event.holder,
+          event.policyId,
+          event.amount,
+          event.secondaryAmount,
+          event.expiresAt,
+          event.payload
+        );
+        const rowPlaceholders = Array.from(
+          { length: EVENT_COLUMNS_PER_ROW },
+          (_value, columnIndex) => `$${base + columnIndex + 1}`
+        );
+        rowPlaceholders[EVENT_COLUMNS_PER_ROW - 1] += "::jsonb";
+        return `(${rowPlaceholders.join(", ")})`;
+      });
 
-    events.forEach((event, index) => {
-      const base = index * 13;
-      valueClauses.push(
-        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, ` +
-          `$${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}::jsonb)`
+      await client.query(
+        `INSERT INTO soroban_pool_events (
+           event_id, cursor, contract_id, event_type, ledger, tx_hash, ledger_closed_at,
+           holder, on_chain_policy_id, amount, secondary_amount, expires_at, payload
+         )
+         VALUES ${placeholders.join(", ")}
+         ON CONFLICT (contract_id, event_id) DO NOTHING`,
+        params
       );
-      params.push(
-        event.eventId,
-        event.cursor,
-        event.contractId,
-        event.eventType,
-        event.ledger,
-        event.txHash,
-        event.ledgerClosedAt,
-        event.holder,
-        event.policyId,
-        event.amount,
-        event.secondaryAmount,
-        event.expiresAt,
-        event.payload
-      );
-    });
-
-    await client.query(
-      `INSERT INTO soroban_pool_events (
-         event_id, cursor, contract_id, event_type, ledger, tx_hash, ledger_closed_at,
-         holder, on_chain_policy_id, amount, secondary_amount, expires_at, payload
-       )
-       VALUES ${valueClauses.join(", ")}
-       ON CONFLICT (contract_id, event_id) DO NOTHING`,
-      params
-    );
+    }
   }
 }

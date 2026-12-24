@@ -1,4 +1,5 @@
 import { CoverageTypeName } from "../../common/coverage-type.map";
+import { feedDefinitionSchema } from "../../feeds/feed-definition.schema";
 import {
   KNOWN_ADAPTERS,
   LoadedOracleConfig,
@@ -104,6 +105,37 @@ export function validateOracleConfig(
       add("error", "DUPLICATE_FEED_ID", label, "id", `Feed id "${feed.id}" is defined more than once`);
     }
     if (feed.id) seenFeedIds.add(feed.id);
+
+    // ── Feed definition schema ────────────────────────────────────────────
+    // Validate the resolved feed against the published feed-definition schema
+    // so a config that passes startup cannot fail later at feed-definition
+    // load time. The oracle config's trustMode vocabulary differs from the
+    // feed-definition enum, so trustMode is validated separately below.
+    const schemaCandidate = {
+      feedId: feed.id,
+      coverageType: feed.coverageType,
+      sources: feed.sources.map((source) => ({
+        sourceId: source.id,
+        weight: source.weight,
+        quarantined: !source.enabled,
+      })),
+      quorumThreshold: feed.minSources,
+      freshnessWindowSeconds: feed.freshnessWindowMs / 1000,
+      trustMode: "median_quorum",
+      enabled: true,
+    };
+    const parsed = feedDefinitionSchema.safeParse(schemaCandidate);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        const path = issue.path.length > 0 ? issue.path.join(".") : "(root)";
+        add(
+          "error",
+          "SCHEMA_VALIDATION_FAILED",
+          label,
+          `Feed entry "${label}" field "${path}" failed schema validation: ${issue.message}`
+        );
+      }
+    }
 
     if (!coverageTypes.has(feed.coverageType)) {
       add(

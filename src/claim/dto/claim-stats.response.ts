@@ -27,10 +27,4 @@ export class ClaimStatsOpsResponseDto extends ClaimStatsResponseDto {
   @ApiProperty({ description: "Whether the claim settlement relayer is configured and able to submit payouts." })
   @Expose()
   settlementConfigured!: boolean;
-
-  @Expose()
-  deadLetterClaims!: number;
-
-  @Expose()
-  settlementRetries!: number;
 }
