@@ -18,7 +18,24 @@ try {
   process.stderr.write(`oracle-ops: ${message}\n`);
   process.exit(EXIT_REMOTE_ERROR);
 }
+import {
+  ORACLE_CONTROL_OPERATIONS,
+  type OracleControlOperation,
+} from "../src/oracle/admin/oracle-control.registry";
 
 if (result.stdout) process.stdout.write(result.stdout);
 if (result.stderr) process.stderr.write(result.stderr);
 process.exit(result.exitCode);
+
+/**
+ * Build the interactive confirmation prompt for a destructive oracle control
+ * operation. The prompt names both the operation and the target feed or
+ * provider id so screen-reader users know exactly what they are confirming.
+ */
+export function buildOracleOpsConfirmationPrompt(
+  operation: OracleControlOperation,
+  targetId: string,
+): string {
+  const operationName = ORACLE_CONTROL_OPERATIONS[operation];
+  return `Confirm ${operationName} for ${targetId}? Type the confirmation keyword to continue: `;
+}
