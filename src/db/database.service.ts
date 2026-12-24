@@ -112,40 +112,6 @@ export class DatabaseService implements OnApplicationBootstrap, OnApplicationShu
     return this.pool.connect();
   }
 
-  /**
-   * Discover migration files in a directory, ordered by their numeric prefix.
-   *
-   * Migration filenames must carry a unique, monotonic numeric prefix
-   * (e.g. `001_...sql`, `002_...sql`). Duplicate prefixes make the applied
-   * order depend on filesystem sorting, so we sort by the parsed numeric
-   * prefix first and fall back to the full filename only as a deterministic
-   * tie-breaker (and log a warning when a duplicate prefix is detected).
-   */
-  discoverMigrations(files: string[]): string[] {
-    const prefixOf = (name: string): number => {
-      const match = /^(\d+)[_-]/.exec(name);
-      return match ? Number.parseInt(match[1], 10) : Number.MAX_SAFE_INTEGER;
-    };
-
-    const seen = new Map<number, string>();
-    for (const file of files) {
-      const prefix = prefixOf(file);
-      const existing = seen.get(prefix);
-      if (existing !== undefined) {
-        this.logger.warn(
-          `Duplicate migration prefix ${prefix}: "${existing}" and "${file}" — order falls back to filename sort`
-        );
-      } else {
-        seen.set(prefix, file);
-      }
-    }
-
-    return [...files].sort((a, b) => {
-      const diff = prefixOf(a) - prefixOf(b);
-      return diff !== 0 ? diff : a.localeCompare(b);
-    });
-  }
-
   /** Pool saturation telemetry for the health endpoint. */
   getPoolStats(): { total: number; idle: number; waiting: number } {
     if (!this.pool) {

@@ -15,9 +15,6 @@ export const METRIC_HELP = {
   refract_soroban_rpc_duration_seconds: "Soroban RPC call duration in seconds, labeled by method and outcome.",
   refract_oracle_checks_total: "Oracle checks completed, labeled by coverage type and outcome.",
   refract_oracle_check_duration_seconds: "Oracle check duration in seconds.",
-  refract_oracle_ticks_total: "Oracle refresh ticks completed, labeled by outcome.",
-  refract_alert_webhook_failures_total: "Alert webhook deliveries that failed (network error or non-2xx), labeled by alert title.",
-  refract_oracle_dead_letter_queue_depth: "Oracle readings in the dead-letter queue awaiting replay (see oracle_dead_letters).",
   refract_oracle_stage_duration_seconds: "Oracle feed processing duration by feed and pipeline stage.",
   refract_oracle_deadline_breaches_total: "Oracle feed publication deadlines breached, labeled by feed and stage.",
   refract_oracle_deadline_overrun_seconds: "Time by which oracle feed processing exceeded its publication deadline.",
@@ -90,7 +87,7 @@ export class MetricsService implements RelayerMetricsSink {
   });
   private readonly oracleTicks = new Counter<"outcome">({
     name: "refract_oracle_ticks_total",
-    help: METRIC_HELP.refract_oracle_ticks_total,
+    help: "Oracle refresh ticks completed, labeled by outcome.",
     labelNames: ["outcome"],
     registers: [this.registry],
   });
@@ -117,7 +114,7 @@ export class MetricsService implements RelayerMetricsSink {
 
   private readonly alertWebhookFailures = new Counter<"alert">({
     name: "refract_alert_webhook_failures_total",
-    help: METRIC_HELP.refract_alert_webhook_failures_total,
+    help: "Alert webhook deliveries that failed (network error or non-2xx), labeled by alert title.",
     labelNames: ["alert"],
     registers: [this.registry],
   });
@@ -130,7 +127,7 @@ export class MetricsService implements RelayerMetricsSink {
 
   private readonly oracleDeadLetterDepth = new Gauge({
     name: "refract_oracle_dead_letter_queue_depth",
-    help: METRIC_HELP.refract_oracle_dead_letter_queue_depth,
+    help: "Oracle readings in the dead-letter queue awaiting replay (see oracle_dead_letters).",
     registers: [this.registry],
   });
 

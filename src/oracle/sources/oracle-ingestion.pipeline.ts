@@ -176,9 +176,8 @@ export class OracleIngestionPipeline {
   private check(source: OracleSourceAdapter, r: SourceReading, now: number, signedAtMs: number | undefined): ReadingRejectReason | null {
     if (!source.feeds.includes(r.feedId)) return "feed_not_registered";
     if (typeof r.value !== "number" || !Number.isFinite(r.value) || !Number.isFinite(r.observedAt)) return "invalid_value";
-    const maxFutureSkewMs = this.config.maxFutureSkewMs ?? DEFAULT_INGESTION_CONFIG.maxFutureSkewMs;
-    if (r.observedAt > now + maxFutureSkewMs) return "future_dated";
-    if (signedAtMs !== undefined && r.observedAt > signedAtMs + maxFutureSkewMs) return "after_signed_timestamp";
+    if (r.observedAt > now + this.config.maxFutureSkewMs) return "future_dated";
+    if (signedAtMs !== undefined && r.observedAt > signedAtMs + this.config.maxFutureSkewMs) return "after_signed_timestamp";
     if (now - r.observedAt > this.config.maxReadingAgeMs) return "stale";
     const last = this.lastAccepted.get(`${source.id}:${r.feedId}`);
     if (last) {

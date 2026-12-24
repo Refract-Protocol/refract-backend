@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as winston from "winston";
-import { winstonLogger } from "../../common/logger";
 import { OracleRole } from "./operator-identity";
 
 /**
@@ -99,6 +98,11 @@ export class WinstonAuditSink implements AuditSink {
  */
 export class OracleAuditLog {
   private readonly recent: OracleAuditEvent[] = [];
+  private readonly logger = winston.createLogger({
+    level: "info",
+    format: winston.format.combine(winston.format.timestamp(), winston.format.json()),
+    transports: [new winston.transports.Console()],
+  });
 
   constructor(
     private readonly sink: AuditSink = new WinstonAuditSink(),
@@ -114,7 +118,7 @@ export class OracleAuditLog {
     try {
       await this.sink.write(event);
     } catch (error) {
-      winstonLogger.error("oracle_operator_audit_write_failed", {
+      this.logger.error("oracle_operator_audit_write_failed", {
         action: event.action,
         requestId: event.requestId,
         actor: event.actor.id,

@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, UsePipes, ValidationPipe } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, Query, UsePipes, ValidationPipe } from "@nestjs/common";
 import { plainToInstance } from "class-transformer";
 import { PageKey, PageQueryDto, paginateDesc } from "../common/pagination";
 import { ClaimResult } from "./claim-result";
@@ -7,6 +7,7 @@ import {
   ClaimStatsOpsResponseDto,
   ClaimStatsResponseDto,
 } from "./dto/claim-stats.response";
+import { SubmitClaimDto } from "./dto/submit-claim.dto";
 
 /**
  * A policy settles at most once (it is deactivated on payout), so
@@ -63,5 +64,16 @@ export class ClaimController {
   async getRecent(@Query() query: PageQueryDto) {
     const page = paginateDesc(this.claimService.getRecentSettlements(Infinity), claimKey, query, 10);
     return { claims: page.items, nextCursor: page.nextCursor };
+  }
+
+  /**
+   * Claim submission. The class-level ValidationPipe validates `SubmitClaimDto`
+   * (whitelist/forbidNonWhitelisted/transform), so non-positive, non-integer or
+   * over-limit amounts are rejected with a 400 before reaching the service.
+   */
+  @Post("submit")
+  @ApiOperation({ summary: "Submit a claim" })
+  submitClaim(@Body() dto: SubmitClaimDto) {
+    return this.claimService.submitClaim(dto);
   }
 }

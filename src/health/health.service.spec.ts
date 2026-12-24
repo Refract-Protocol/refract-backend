@@ -1,35 +1,73 @@
-import { HealthService } from './health.service';
+import { DbService } from "../db/db.service";
+import { ORACLE_FEEDS } from "../config/oracle-feed.config";
+import { OracleTrustService } from "../oracle/oracle-trust.service";
+import { SorobanRpcService } from "../stellar/soroban-rpc.service";
+import { HealthService } from "./health.service";
 
-describe('HealthService', () => {
-  describe('getReadiness', () => {
-    it('includes per-dependency status with error detail when one check fails', async () => {
-      const failingError = new Error('connection refused');
+describe("HealthService readiness", () => {
+  const originalTrustMode = process.env.ORACLE_TRUST_MODE;
 
-      const dataSource = {
-        query: jest.fn().mockRejectedValue(failingError),
-      } as any;
+  afterEach(() => {
+    if (originalTrustMode === undefined) delete process.env.ORACLE_TRUST_MODE;
+    else process.env.ORACLE_TRUST_MODE = originalTrustMode;
+  });
 
-      const oracleService = {
-        checkHealth: jest.fn().mockResolvedValue(true),
-      } as any;
+  it("requires reachable trusted feeds, a satisfiable quorum, healthy RPC, and writable evidence storage", async () => {
+    process.env.ORACLE_TRUST_MODE = "development";
+    const trust = new OracleTrustService();
+    for (const [feedId, config] of Object.entries(ORACLE_FEEDS)) {
+      if (config.sourceType === "http") trust.recordObservation(feedId, true);
+    }
+    trust.setPublisherConfigured(true);
 
-      const cacheService = {
-        ping: jest.fn().mockResolvedValue('PONG'),
-      } as any;
+    const rpc = {
+      server: { getHealth: jest.fn().mockResolvedValue({ status: "healthy" }) },
+    } as unknown as SorobanRpcService;
+    const db = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      withClient: jest.fn(async (fn: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        fn({ query: jest.fn().mockResolvedValue({}) }),
+      ),
+    } as unknown as DbService;
+    const service = new HealthService(trust, rpc, db);
 
-      const service = new HealthService(dataSource, oracleService, cacheService);
+    await expect(service.getReadiness()).resolves.toMatchObject({
+      ready: true,
+      checks: {
+        sourcesReachable: true,
+        quorumSatisfiable: true,
+        rpcHealthy: true,
+        evidenceStoreWritable: true,
+        publisherConfigured: true,
+      },
+    });
 
-      const result = await service.getReadiness();
+    (db.withClient as jest.Mock).mockRejectedValueOnce(new Error("read-only database"));
+    await expect(service.getReadiness()).resolves.toMatchObject({
+      ready: false,
+      checks: { evidenceStoreWritable: false },
+    });
+  });
 
-      expect(result.status).toBe('degraded');
-      expect(result.checks).toBeDefined();
-      expect(result.checks.database).toEqual({
-        status: 'error',
-        error: expect.any(String),
-      });
-      expect(result.checks.database.error.length).toBeGreaterThan(0);
-      expect(result.checks.oracle).toEqual({ status: 'ok' });
-      expect(result.checks.cache).toEqual({ status: 'ok' });
+  it("is not ready when no fresh feed observations can satisfy trust", async () => {
+    const rpc = {
+      server: { getHealth: jest.fn().mockRejectedValue(new Error("RPC down")) },
+    } as unknown as SorobanRpcService;
+    const db = {
+      isAvailable: jest.fn().mockReturnValue(false),
+    } as unknown as DbService;
+    const service = new HealthService(new OracleTrustService(), rpc, db);
+
+    await expect(service.getReadiness()).resolves.toMatchObject({
+      ready: false,
+      status: "not_ready",
+      checks: {
+        sourcesReachable: false,
+        quorumSatisfiable: false,
+        rpcHealthy: false,
+        evidenceStoreWritable: false,
+        publisherConfigured: false,
+      },
     });
   });
 });

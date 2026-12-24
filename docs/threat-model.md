@@ -66,53 +66,12 @@ Security objectives:
 
 | STRIDE | Lifecycle threats and impact | Existing controls and gaps |
 |---|---|---|
-| **Spoofing** | A caller can claim a holder address in the purchase DTO or use an unrelated valid signed transaction at the generic submit endpoint. A compromised oracle provider or endpoint could impersonate a trustworthy data source and influence automated decisions. An unauthenticated caller could attempt to reach operator/admin surfaces. | Contract `require_auth` and wallet signatures protect contract-level user actions; HTTPS, origin policy, and upstream authenticity/availability are deployment responsibilities. The public purchase/submit API does not authenticate callers or verify the signer/operation against a purchase intent; CORS is not authentication. Operator/admin surfaces are protected by the guards described in [section 3.1](#31-authentication-and-rate-limiting): `OpsAuthGuard` (`src/common/guards/ops-auth.guard.ts`) and `OpsTokenGuard` (`src/common/guards/ops-token.guard.ts`). |
+| **Spoofing** | A caller can claim a holder address in the purchase DTO or use an unrelated valid signed transaction at the generic submit endpoint. A compromised oracle provider or endpoint could impersonate a trustworthy data source and influence automated decisions. | Contract `require_auth` and wallet signatures protect contract-level user actions; HTTPS, origin policy, and upstream authenticity/availability are deployment responsibilities. The API does not authenticate callers or verify the signer/operation against a purchase intent; CORS is not authentication. |
 | **Tampering** | A malicious client can alter transaction XDR, parameters, network, or destination before signing/submitting. Tampered, stale, malformed, or manipulated oracle responses could change a trigger decision. The local policy record can differ from the on-chain policy because it is created before user authorization/submission. | DTO validation and Soroban simulation constrain purchase input and contract execution; transaction signatures prevent edits after signing. There is no submit-time binding or post-confirmation reconciliation. Implemented: oracle checks use public APIs; readings older than 1800 s are non-triggering; timeouts yield a degraded, non-triggering reading that is never published on-chain. Oracle-safety components exist but are not yet wired into the live loops: `OracleFeedControl` blocks local publication immediately on pause, `OracleRecoveryGate` holds readings after a breaker trip and requires multiple observation times before canary graduation, and breaker and pause state is persisted in `oracle_circuit_breakers` and `oracle_pause_state` (migrations 004). No on-chain pause entrypoint exists yet, so these are local controls only; see [oracle-safety-controls.md](./oracle-safety-controls.md). Not implemented: independent corroboration (every live feed is single-source), quorum, and response-shape or plausible-movement bounds. |
 | **Repudiation** | A buyer or operator may dispute a purchase, signature, submission, oracle decision, or payout because evidence is not durably correlated across the complete flow. In-memory policy/history disappears on restart. | Soroban transaction hashes are returned on confirmation and some operations are logged. Operator pause and resume actions are recorded in the append-only `oracle_pause_audit` table (migration 004), covering feed controls only. Durable, tamper-evident audit records linking request, signed transaction hash, oracle observation, policy ID, and settlement result are absent. |
 | **Information Disclosure** | Public policy/claim endpoints may disclose holder addresses, purchase details, or claim history. Signed XDR and verbose exception messages may expose transaction or infrastructure details if logged or returned. A leaked relayer secret enables privileged contract actions. | No secret is intentionally returned by these transaction endpoints, Helmet is enabled, and the relayer key is configuration-driven. The claim history endpoints have no authorization, response minimization, retention policy, or access control; deployment secret management and log redaction are not enforced in code. |
-| **Denial of Service** | Repeated purchase requests can cause account lookups/simulation; the generic submit route can trigger RPC submission and up to roughly 30 seconds of polling per request. Public endpoints have no rate/concurrency limits. Oracle/RPC outages can stall scheduled runs; retries can accumulate load. Operator/admin endpoints could be flooded by an authenticated or unauthenticated caller. | Request DTO validation, RPC timeouts where configured, and error handling provide limited protection. Request body, transaction size/complexity, rate, concurrency, and per-caller budgets are not explicitly bounded on the public purchase/submit routes. Scheduler run overlap and distributed coordination are not guarded. Operator/admin routes are bounded by the fixed-window actor rate limiter in `src/oracle/admin/actor-rate-limiter.ts` (see [section 3.1](#31-authentication-and-rate-limiting)). |
+| **Denial of Service** | Repeated purchase requests can cause account lookups/simulation; the generic submit route can trigger RPC submission and up to roughly 30 seconds of polling per request. Public endpoints have no rate/concurrency limits. Oracle/RPC outages can stall scheduled runs; retries can accumulate load. | Request DTO validation, RPC timeouts where configured, and error handling provide limited protection. Request body, transaction size/complexity, rate, concurrency, and per-caller budgets are not explicitly bounded here. Scheduler run overlap and distributed coordination are not guarded. |
 | **Elevation of Privilege** | Compromise or misuse of `ORACLE_RELAYER_SECRET` grants the backend authority to submit privileged settlement transactions. A forged or compromised oracle result may trick the scheduler into exercising that authority. | User transactions are wallet-signed and settlement checks configuration, but relayer key scope/rotation, isolated signing, approvals, payout limits, and defense-in-depth validation are not present in this service. Contract authorization remains a critical control and must be independently reviewed. The oracle pause and circuit-breaker components (see Tampering) can halt local publication and hold payout-triggering readings after an anomaly, but they cannot stop an on-chain settlement or limit relayer key authority until the contract exposes a pause check. |
-
-### 3.1 Authentication and rate limiting
-
-This subsection describes the operator/admin authentication and rate-limiting
-controls enforced by the code today. Each claim maps to a file under
-`src/common/guards/` or `src/oracle/admin/`.
-
-**`OpsAuthGuard` — `src/common/guards/ops-auth.guard.ts`**
-
-- Requires `OPS_API_TOKEN` to be configured; if the variable is unset the
-  guard fails closed and returns `401`.
-- Reads the credential from a case-insensitive `Authorization: Bearer <token>`
-  header.
-- Accepts the configured admin token (`OPS_API_TOKEN`) for full ops
-  capability.
-- Accepts community keys listed in `COMMUNITY_API_KEYS` only on read-only
-  `GET`-style paths under `/quotes`, `/coverage-types`, `/pools`,
-  `/transparency`, `/treasury`, and `/oracle`.
-- Hard-rejects `POST`, `PUT`, `PATCH`, and `DELETE` requests (and any path
-  outside the allowlist above) with `401`, regardless of the presented
-  credential.
-
-**`OpsTokenGuard` — `src/common/guards/ops-token.guard.ts`**
-
-- Self-contained guard that reads `OPS_API_TOKEN` directly from the
-  environment.
-- Fails closed when `OPS_API_TOKEN` is unset.
-- Compares the presented bearer token in constant time using
-  `crypto.timingSafeEqual`.
-
-**Actor rate limiter — `src/oracle/admin/actor-rate-limiter.ts`**
-
-- Fixed-window limiter with per-actor budgets: reads default to 120 requests
-  per minute (`ORACLE_OPERATOR_READ_LIMIT_PER_MIN`) and writes default to 20
-  requests per minute (`ORACLE_OPERATOR_WRITE_LIMIT_PER_MIN`).
-- Per-IP failed-authentication budget defaults to 10 failures per 15 minutes
-  (`ORACLE_OPERATOR_AUTH_FAILURE_LIMIT`).
-- Rejected hits do not consume budget, so a caller that is already over limit
-  cannot extend its own window.
-- Expired windows are swept once more than 10,000 identities are tracked, so
-  the limiter's memory is bounded.
 
 ## 4. Prioritized follow-up checklist
 
@@ -141,9 +100,7 @@ reassessed against deployment exposure and on-chain contract controls.
   caller authorization or a purchase-intent capability; decode and validate
   allowed network, source, contract, operation, time bounds and size before
   relay. Apply request-size limits, rate limits, concurrency limits, and
-  bounded confirmation work. (Operator/admin routes already have the guards
-  and actor rate limiter described in [section 3.1](#31-authentication-and-rate-limiting);
-  the public purchase/submit routes do not.)
+  bounded confirmation work.
 - [ ] **P1 — Harden oracle decision inputs.** Validate schema, numeric range,
   timestamp/freshness, source identity and plausible movement; add independent
   corroboration or an operator pause for payout-triggering values. Replace
@@ -198,9 +155,7 @@ reassessed against deployment exposure and on-chain contract controls.
 - [ ] **P2 — Add operational resilience controls.** Prevent scheduler
   overlap, coordinate scheduled work across replicas, bound per-cycle work,
   use circuit breakers/backoff for dependencies, and alert on stale oracle
-  inputs, settlement failures, and backlog age. Extend the fixed-window actor
-  rate limiter (`src/oracle/admin/actor-rate-limiter.ts`) beyond the
-  operator/admin surface to the public purchase and submit routes.
+  inputs, settlement failures, and backlog age.
 
 ## 4A. Degraded-mode policy (fail-closed, issue #195)
 
@@ -415,12 +370,7 @@ exposure exceeds the modeled bound.
 
 - This assessment covers the backend code paths named above, not frontend
   wallet UX, contract implementation, RPC-provider internals, cloud IAM,
-  network policy, or production secret management. Operator/admin
-  authentication and rate limiting are described in
-  [section 3.1](#31-authentication-and-rate-limiting) and are enforced by
-  `src/common/guards/ops-auth.guard.ts`,
-  `src/common/guards/ops-token.guard.ts`, and
-  `src/oracle/admin/actor-rate-limiter.ts`.
+  network policy, or production secret management.
 - Contract authorization and invariants are assumed to exist but are not
   independently verified here. The settlement service source explicitly
   documents an unresolved contract argument/signature mismatch; do not deploy

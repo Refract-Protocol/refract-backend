@@ -1,4 +1,3 @@
-import { CLI_EXIT_CODES } from "../../common/cli-exit-codes";
 import { LoadedOracleConfig, loadOracleConfig } from "./oracle-feed-config";
 import {
   OracleConfigReport,
@@ -45,12 +44,7 @@ export function assertOracleConfigAtStartup(
   try {
     loaded = primeOracleConfigCache(loadOracleConfig(env));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    // Parse/load failures (including unknown-key rejections) always stop
-    // startup, even in sandbox mode, because the config cannot be trusted.
-    throw new OracleConfigInvalidError(
-      `Refusing to start: failed to load oracle feed config.\n${message}`
-    );
+    throw new OracleConfigInvalidError(error instanceof Error ? error.message : String(error));
   }
 
   const report = validateOracleConfig(loaded.config, {
@@ -79,23 +73,4 @@ export function assertOracleConfigAtStartup(
   else logger?.log(summary);
 
   return { ...loaded, report };
-}
-
-/**
- * Runs {@link assertOracleConfigAtStartup} and, on failure, prints the
- * human-readable validation report to stderr and exits with a non-zero code
- * instead of letting a raw stack trace escape.
- */
-export function runOracleConfigStartupCheck(
-  env: NodeJS.ProcessEnv = process.env,
-  logger?: StartupLogger,
-  exit: (code: number) => never = (code) => process.exit(code)
-): ValidatedOracleConfig {
-  try {
-    return assertOracleConfigAtStartup(env, logger);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`${message}\n`);
-    return exit(CLI_EXIT_CODES.CONFIG_ERROR);
-  }
 }

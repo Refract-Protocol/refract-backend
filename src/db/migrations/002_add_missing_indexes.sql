@@ -33,18 +33,6 @@
 --      GROUP BY day ORDER BY day DESC
 --    Supports both the sort and the date-trunc range filter.
 --
--- 5. claims(status) INCLUDE (payout_amount, coverage_type)
---    Claim stats aggregation (GET /api/v1/claims/stats):
---      SELECT COUNT(*) FILTER (WHERE status = 'settled') AS settled,
---             SUM(payout_amount) FILTER (WHERE status = 'settled') AS total_paid,
---             coverage_type, COUNT(*)
---      FROM claims GROUP BY coverage_type
---    Without this index the aggregate is a full seqscan of claims, which
---    scales with total claim volume. A covering index on status lets
---    Postgres serve the FILTER counts and payout sums from the index alone
---    (index-only scan) and the GROUP BY coverage_type from the included
---    column, avoiding heap fetches for the aggregate path.
---
 -- Model: idx_oracle_type ON oracle_events(coverage_type, recorded_at DESC)
 --   — already correct in schema.sql; used here as the pattern to follow.
 
@@ -80,15 +68,5 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_premium_revenue_policy_id
 -- DESC matches the typical "most recent N days" read pattern.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_premium_revenue_collected_at
   ON premium_revenue(collected_at DESC);
-
--- ─── claims (stats aggregation) ──────────────────────────────────────────────
-
--- Covers the claim stats aggregate query (COUNT/SUM FILTER on status and
--- payout_amount, GROUP BY coverage_type). Including payout_amount and
--- coverage_type lets the aggregate run as an index-only scan instead of a
--- seqscan over the full claims table.
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_claims_status_stats
-  ON claims(status)
-  INCLUDE (payout_amount, coverage_type);
 
 COMMIT;

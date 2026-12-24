@@ -73,18 +73,8 @@ const feedSchema = z
 const KNOWN_TOP_LEVEL_KEYS = ["version", "defaults", "feeds"] as const;
 
 /**
- * Free-form metadata keys are exempt from the unknown-key check: their contents
- * are opaque to the loader and may carry arbitrary user-defined keys. Only
- * `source.params` is currently free-form; everything else is strict.
- */
-const FREE_FORM_KEYS = ["params"] as const;
-
-/**
  * Rejects unknown top-level keys with a message naming the offending key and,
  * when the document is a feed list, the feed id it was found on.
- *
- * Note: unknown keys inside free-form metadata (e.g. `source.params`) are
- * intentionally exempt — those objects are opaque and may hold arbitrary keys.
  */
 function checkTopLevelKeys(raw: unknown, ctx: z.RefinementCtx): void {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return;
@@ -102,7 +92,7 @@ function checkTopLevelKeys(raw: unknown, ctx: z.RefinementCtx): void {
     ctx.addIssue({
       code: "custom",
       path: [key],
-      message: `unknown top-level key "${key}"${where} (keys inside free-form metadata such as source "params" are exempt)`,
+      message: `unknown top-level key "${key}"${where}`,
     });
   }
 }
@@ -233,14 +223,7 @@ export class OracleConfigParseError extends Error {
   }
 }
 
-/**
- * Parses and structurally checks a config document. Semantic rules live in the validator.
- *
- * Unknown keys at the top level and on each feed/source/quorum/publish object are
- * rejected (the schemas are `.strict()`), and the resulting error names `origin`
- * (the config file path) plus every offending key. Unknown keys inside free-form
- * metadata (e.g. `source.params`) are exempt and allowed.
- */
+/** Parses and structurally checks a config document. Semantic rules live in the validator. */
 export function parseOracleConfig(raw: unknown, origin: string): OracleConfigFile {
   const result = oracleConfigSchema.safeParse(raw);
   if (!result.success) {
@@ -300,34 +283,15 @@ let cachedConfig: LoadedOracleConfig | undefined;
  * Cached accessor over loadOracleConfig() for real-environment callers
  * (anything reading from process.env/disk, not a test passing its own
  * env/readFile). Reads and parses the file once per process; later callers
- * get the same parsed object instead of re-reading disk.
+ * get the same parsed object instead of re-reading disk. No reload path —
+ * a config change requires a restart, which matches how it's consumed today
+ * (module init / startup, not per-request).
  */
 export function getOracleConfig(): LoadedOracleConfig {
   if (!cachedConfig) {
     cachedConfig = loadOracleConfig();
   }
   return cachedConfig;
-}
-
-/**
- * Operator-facing reload: clears the cache and re-runs loadOracleConfig() so
- * config changes can be picked up without a restart. Validation errors from
- * parseOracleConfig propagate; on failure the previous cache is restored so
- * callers keep serving the last known-good config.
- */
-export function reloadOracleConfig(
-  env: NodeJS.ProcessEnv = process.env,
-  readFile?: (path: string) => string
-): LoadedOracleConfig {
-  const previous = cachedConfig;
-  cachedConfig = undefined;
-  try {
-    cachedConfig = loadOracleConfig(env, readFile);
-    return cachedConfig;
-  } catch (error) {
-    cachedConfig = previous;
-    throw error;
-  }
 }
 
 /** Test-only: clears the cache so the next getOracleConfig() call re-reads. */

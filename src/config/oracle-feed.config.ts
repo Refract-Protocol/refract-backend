@@ -1,45 +1,37 @@
 export interface OracleFeedConfiguration {
   latencyBudgetMs: number;
-  maxFutureSkewMs: number;
   requiredQuorum: number;
   unit: string;
   sourceType: "http" | "mock";
 }
 
-export const DEFAULT_MAX_FUTURE_SKEW_MS = 30_000;
-
 export const ORACLE_FEEDS = {
   "coingecko-usdc": {
     latencyBudgetMs: 30_000,
-    maxFutureSkewMs: DEFAULT_MAX_FUTURE_SKEW_MS,
     requiredQuorum: 1,
     unit: "USD",
     sourceType: "http",
   },
   "coingecko-stellar": {
     latencyBudgetMs: 30_000,
-    maxFutureSkewMs: DEFAULT_MAX_FUTURE_SKEW_MS,
     requiredQuorum: 1,
     unit: "percent_change_24h",
     sourceType: "http",
   },
   "defillama-aave": {
     latencyBudgetMs: 45_000,
-    maxFutureSkewMs: DEFAULT_MAX_FUTURE_SKEW_MS,
     requiredQuorum: 1,
     unit: "percent_change_24h",
     sourceType: "http",
   },
   "nexus-liquidations": {
     latencyBudgetMs: 10_000,
-    maxFutureSkewMs: DEFAULT_MAX_FUTURE_SKEW_MS,
     requiredQuorum: 1,
     unit: "collateral_ratio",
     sourceType: "mock",
   },
   aviationstack: {
     latencyBudgetMs: 10_000,
-    maxFutureSkewMs: DEFAULT_MAX_FUTURE_SKEW_MS,
     requiredQuorum: 1,
     unit: "minutes",
     sourceType: "mock",
@@ -129,35 +121,4 @@ export function feedLatencyBudgetMs(
     }
   }
   return configured?.latencyBudgetMs ?? 30_000;
-}
-
-export function feedMaxFutureSkewMs(
-  feedId: string,
-  configuredSkews?: Readonly<Record<string, number>>,
-): number {
-  const configured = ORACLE_FEEDS[feedId as OracleFeedId];
-  const configuredOverride = configuredSkews?.[feedId];
-  if (configuredOverride !== undefined) {
-    if (!Number.isInteger(configuredOverride) || configuredOverride < 0) {
-      throw new Error(`Max future skew for ${feedId} must be a non-negative integer`);
-    }
-    return configuredOverride;
-  }
-  const override = process.env.ORACLE_FEED_MAX_FUTURE_SKEWS_MS;
-  if (override) {
-    let skews: Record<string, number>;
-    try {
-      skews = JSON.parse(override) as Record<string, number>;
-    } catch {
-      throw new Error("ORACLE_FEED_MAX_FUTURE_SKEWS_MS must be a JSON object of feed IDs to non-negative integer milliseconds");
-    }
-    const value = skews[feedId];
-    if (value !== undefined) {
-      if (!Number.isInteger(value) || value < 0) {
-        throw new Error(`Max future skew for ${feedId} must be a non-negative integer`);
-      }
-      return value;
-    }
-  }
-  return configured?.maxFutureSkewMs ?? DEFAULT_MAX_FUTURE_SKEW_MS;
 }

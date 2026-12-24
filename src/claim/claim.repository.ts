@@ -109,10 +109,10 @@ export interface SettledClaimIntegrityReport {
   ok: boolean;
 }
 
-interface SettledClaimIntegritySummaryRow {
-  settled_claims: string | number | null;
-  claims_missing_decision: string | number | null;
-  claims_missing_evidence: string | number | null;
+interface SettledClaimIntegrityRow {
+  claim_id: string;
+  has_decision: boolean;
+  has_evidence: boolean;
 }
 
 /** Per-feed row counts used by the restore verification drill. */
@@ -391,13 +391,11 @@ export class ClaimRepository {
   ): Promise<SettledClaimIntegrityReport> {
     assertBoundedWindow(windowStart, windowEnd);
 
-    const summaryRows = await this.db.query<SettledClaimIntegritySummaryRow>(
+    const rows = await this.db.query<SettledClaimIntegrityRow>(
       `SELECT
-         COUNT(*) AS settled_claims,
-         COUNT(*) FILTER (
-           WHERE NOT (c.decision_id IS NOT NULL AND d.id IS NOT NULL)
-         ) AS claims_missing_decision,
-         COUNT(*) FILTER (WHERE e.id IS NULL) AS claims_missing_evidence
+         c.id AS claim_id,
+         (c.decision_id IS NOT NULL AND d.id IS NOT NULL) AS has_decision,
+         (e.id IS NOT NULL) AS has_evidence
        FROM claims c
        LEFT JOIN consensus_decisions d ON d.id = c.decision_id
        LEFT JOIN evidence_ledger e ON e.decision_id = d.id
@@ -406,46 +404,29 @@ export class ClaimRepository {
          AND c.status = 'settled'`,
       [windowStart, windowEnd],
     );
-    const summary = summaryRows.rows[0];
 
-    const missingDecisionRows = await this.db.query<{ claim_id: string }>(
-      `SELECT c.id AS claim_id
-       FROM claims c
-       LEFT JOIN consensus_decisions d ON d.id = c.decision_id
-       WHERE c.processed_at >= $1
-         AND c.processed_at < $2
-         AND c.status = 'settled'
-         AND NOT (c.decision_id IS NOT NULL AND d.id IS NOT NULL)
-       ORDER BY c.id ASC
-       LIMIT $3`,
-      [windowStart, windowEnd, MAX_INTEGRITY_SAMPLE_IDS],
-    );
+    const missingDecisionClaimIds: string[] = [];
+    const missingEvidenceClaimIds: string[] = [];
+    for (const row of rows) {
+      if (!row.has_decision && missingDecisionClaimIds.length < MAX_INTEGRITY_SAMPLE_IDS) {
+        missingDecisionClaimIds.push(row.claim_id);
+      }
+      if (!row.has_evidence && missingEvidenceClaimIds.length < MAX_INTEGRITY_SAMPLE_IDS) {
+        missingEvidenceClaimIds.push(row.claim_id);
+      }
+    }
 
-    const missingEvidenceRows = await this.db.query<{ claim_id: string }>(
-      `SELECT c.id AS claim_id
-       FROM claims c
-       LEFT JOIN consensus_decisions d ON d.id = c.decision_id
-       LEFT JOIN evidence_ledger e ON e.decision_id = d.id
-       WHERE c.processed_at >= $1
-         AND c.processed_at < $2
-         AND c.status = 'settled'
-         AND e.id IS NULL
-       ORDER BY c.id ASC
-       LIMIT $3`,
-      [windowStart, windowEnd, MAX_INTEGRITY_SAMPLE_IDS],
-    );
-
-    const claimsMissingDecision = toNumber(summary?.claims_missing_decision);
-    const claimsMissingEvidence = toNumber(summary?.claims_missing_evidence);
+    const claimsMissingDecision = rows.filter((row) => !row.has_decision).length;
+    const claimsMissingEvidence = rows.filter((row) => !row.has_evidence).length;
 
     return {
       windowStart: windowStart.toISOString(),
       windowEnd: windowEnd.toISOString(),
-      settledClaims: toNumber(summary?.settled_claims),
+      settledClaims: rows.length,
       claimsMissingDecision,
       claimsMissingEvidence,
-      missingDecisionClaimIds: missingDecisionRows.rows.map((row) => row.claim_id),
-      missingEvidenceClaimIds: missingEvidenceRows.rows.map((row) => row.claim_id),
+      missingDecisionClaimIds,
+      missingEvidenceClaimIds,
       ok: claimsMissingDecision === 0 && claimsMissingEvidence === 0,
     };
   }

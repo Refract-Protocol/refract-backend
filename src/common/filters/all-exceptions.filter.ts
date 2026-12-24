@@ -48,70 +48,6 @@ interface ErrorEnvelope {
   };
 }
 
-interface FieldError {
-  field: string;
-  messages: string[];
-}
-
-/**
- * Extract field-level validation detail from a class-validator / ValidationPipe
- * payload. Supports:
- *   - `{ message: string[] }` (Nest ValidationPipe default)
- *   - `{ message: string[], errors: [{ property, constraints }] }`
- *   - `{ constraints: { field: string | string[] } }`
- *   - `{ fields: [{ field, messages }] }`
- */
-function extractValidationFields(body: Record<string, unknown>): FieldError[] {
-  const fields: FieldError[] = [];
-  const push = (field: string, raw: unknown) => {
-    const messages = (Array.isArray(raw) ? raw : [raw])
-      .filter((m): m is string => typeof m === "string" && m.length > 0);
-    if (messages.length > 0) fields.push({ field, messages });
-  };
-
-  if (Array.isArray(body.fields)) {
-    for (const entry of body.fields) {
-      if (entry && typeof entry === "object") {
-        const e = entry as Record<string, unknown>;
-        const field = typeof e.field === "string" ? e.field : undefined;
-        if (field) push(field, e.messages ?? e.message);
-      }
-    }
-  }
-
-  if (body.constraints && typeof body.constraints === "object") {
-    for (const [field, value] of Object.entries(
-      body.constraints as Record<string, unknown>
-    )) {
-      push(field, value);
-    }
-  }
-
-  if (Array.isArray(body.errors)) {
-    for (const entry of body.errors) {
-      if (entry && typeof entry === "object") {
-        const e = entry as Record<string, unknown>;
-        const field = typeof e.property === "string" ? e.property : undefined;
-        if (field && e.constraints && typeof e.constraints === "object") {
-          const msgs = Object.values(e.constraints as Record<string, unknown>);
-          push(field, msgs);
-        }
-      }
-    }
-  }
-
-  return fields;
-}
-
-/**
- * Parse a class-validator style message string such as
- * "email must be an email" into a field name when possible.
- */
-function fieldFromMessage(message: string): string | undefined {
-  const match = /^([A-Za-z_$][\w$.[\]]*)\s+/.exec(message);
-  return match ? match[1] : undefined;
-}
-
 /**
  * BigInt is not JSON-serializable; convert it (and nested values) to a safe
  * representation so `details` never throws during serialization.
@@ -165,8 +101,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       const body = exception.getResponse();
-      let validationFields: FieldError[] = [];
-      let validationMessages: string[] = [];
       if (typeof body === "string") {
         message = body;
       } else if (body && typeof body === "object") {
@@ -175,18 +109,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
         // and the legacy { error: "..." } shape into one envelope.
         if (Array.isArray(b.message)) {
           message = "Validation failed";
-          validationMessages = b.message.filter(
-            (m): m is string => typeof m === "string"
-          );
-          validationFields = extractValidationFields(b);
+          details = { messages: b.message };
           code = "VALIDATION_ERROR";
         } else if (typeof b.message === "string") {
           message = b.message;
         } else if (typeof b.error === "string") {
           message = b.error;
-        }
-        if (validationFields.length === 0) {
-          validationFields = extractValidationFields(b);
         }
         if (b.details && typeof b.details === "object") {
           details = b.details as ErrorDetails;
@@ -199,32 +127,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
         code = "VALIDATION_ERROR";
         if (!message || message === "Internal server error") {
           message = "Validation failed";
-        }
-        if (validationFields.length === 0 && validationMessages.length > 0) {
-          const grouped = new Map<string, string[]>();
-          for (const msg of validationMessages) {
-            const field = fieldFromMessage(msg) ?? "unknown";
-            const list = grouped.get(field) ?? [];
-            list.push(msg);
-            grouped.set(field, list);
-          }
-          validationFields = Array.from(grouped.entries()).map(
-            ([field, messages]) => ({ field, messages })
-          );
-        }
-        if (validationFields.length > 0) {
-          details = {
-            ...(details ?? {}),
-            fields: validationFields,
-            ...(validationMessages.length > 0
-              ? { messages: validationMessages }
-              : {}),
-          } as ErrorDetails;
-        } else if (validationMessages.length > 0) {
-          details = {
-            ...(details ?? {}),
-            messages: validationMessages,
-          } as ErrorDetails;
         }
       } else {
         code = codeForStatus(status, code);
@@ -240,11 +142,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
         `Unhandled exception [${correlationId}] ${request.method} ${path}: ${err.message}`,
         err.stack
       );
-      // Never leak internal messages, stack traces or details to the client.
-      status = HttpStatus.INTERNAL_SERVER_ERROR;
-      code = "INTERNAL_ERROR";
-      message = "Internal server error";
-      details = undefined;
     }
 
     const envelope: ErrorEnvelope = {

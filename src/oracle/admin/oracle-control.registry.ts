@@ -56,14 +56,6 @@ export interface MutationResult<T> {
 /** Manual value overrides must expire within this window, so a forgotten one cannot pin a feed forever. */
 export const MAX_MANUAL_OVERRIDE_MS = 24 * 60 * 60 * 1000;
 
-/** Operator-facing names for the runtime pause/resume controls, shared with the ops CLI. */
-export const CONTROL_OPERATIONS = {
-  pause: "pause",
-  resume: "resume",
-} as const;
-
-export type ControlOperation = (typeof CONTROL_OPERATIONS)[keyof typeof CONTROL_OPERATIONS];
-
 interface FeedRecord {
   definition: OracleFeedDefinition;
   revision: number;

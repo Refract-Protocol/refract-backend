@@ -2,11 +2,10 @@ import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { BASE_FEE, Contract, Keypair, TransactionBuilder, nativeToScVal, rpc } from "@stellar/stellar-sdk";
-import { classifySorobanError, decodeSorobanError } from "../common/soroban-error";
+import { decodeSorobanError } from "../common/soroban-error";
 import { AppConfig } from "../config/configuration";
 import { pollForConfirmation } from "../stellar/soroban-confirmation.util";
 import { ClaimSettlementReadError } from "./claim-settlement.repository";
-import { acquireSettlementLock } from "./concurrency.util";
 
 export interface SettlementResult {
   settled: boolean;
@@ -63,24 +62,6 @@ export class ClaimSettlementService {
   }
 
   async settleClaim(policyId: string): Promise<SettlementResult> {
-    const lock = await acquireSettlementLock(policyId);
-    if (!lock.acquired) {
-      this.logger.warn(`Settlement lock acquisition timed out for policy ${policyId}; aborting settlement`);
-      return {
-        settled: false,
-        code: "SETTLEMENT_LOCK_TIMEOUT",
-        error: "Could not acquire settlement lock. Please retry later.",
-      };
-    }
-
-    try {
-      return await this.settleClaimLocked(policyId);
-    } finally {
-      await lock.release();
-    }
-  }
-
-  private async settleClaimLocked(policyId: string): Promise<SettlementResult> {
     if (!this.poolContractId || !(this.relayerSecret || this.relayerSecretId)) {
       return {
         settled: false,
@@ -115,21 +96,10 @@ export class ClaimSettlementService {
 
       const sendResult = await this.server.sendTransaction(preparedTx);
       if (sendResult.status === "ERROR" || sendResult.status === "TRY_AGAIN_LATER" || sendResult.status === "FAILED") {
-        const decoded = decodeSorobanError(
-          (sendResult as { errorResult?: unknown }).errorResult ?? sendResult
-        );
-        const classification = classifySorobanError(
-          (sendResult as { errorResult?: unknown }).errorResult ?? sendResult
-        );
-        // Permanent Soroban failures (contract trap, invalid auth, argument/arity
-        // errors, unknown/invalid policy, HostError) will never succeed on retry:
-        // mark the attempt terminal so the caller dead-letters instead of retrying.
-        const permanent = classification === "permanent";
         return {
           settled: false,
           txHash: sendResult.hash,
-          ...decoded,
-          ...(permanent ? { terminal: true } : {}),
+          ...decodeSorobanError((sendResult as { errorResult?: unknown }).errorResult ?? sendResult),
         };
       }
 
@@ -150,17 +120,11 @@ export class ClaimSettlementService {
           error: "Could not read settlement state. Please retry later or contact support.",
         };
       }
-      const classification = classifySorobanError(err);
-      const permanent = classification === "permanent";
-      this.logger.error(
-        `Soroban settlement failed for policy ${policyId} (${classification})`,
-        message
-      );
+      this.logger.error(`Soroban settlement failed for policy ${policyId}`, message);
       return {
         settled: false,
         code: "SOROBAN_REQUEST_FAILED",
         error: "The Soroban request failed. Please retry later or contact support.",
-        ...(permanent ? { terminal: true } : {}),
       };
     }
   }

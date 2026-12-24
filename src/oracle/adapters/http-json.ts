@@ -2,11 +2,11 @@ import { createHash } from "crypto";
 import { Agent as HttpAgent } from "http";
 import { Agent as HttpsAgent } from "https";
 import axios, { AxiosInstance } from "axios";
-import { getCorrelationId } from "../../common/correlation-id.middleware";
+import { Agent as HttpAgent } from "http";
+import { Agent as HttpsAgent } from "https";
 import { ObservationEvidence } from "./source-adapter";
 
 const EXCERPT_CHARS = 512;
-const ERROR_BODY_SNIPPET_CHARS = 200;
 
 // Created once per process so provider requests reuse TCP connections
 // instead of each call negotiating a fresh socket. Destroyed on shutdown
@@ -15,11 +15,6 @@ const httpAgent = new HttpAgent({ keepAlive: true });
 const httpsAgent = new HttpsAgent({ keepAlive: true });
 
 const sharedHttpClient: AxiosInstance = axios.create({ httpAgent, httpsAgent });
-
-/** Returns the process-wide pooled client used by all oracle adapters. */
-export function getSharedHttpClient(): AxiosInstance {
-  return sharedHttpClient;
-}
 
 /** Closes the pooled keep-alive sockets on process shutdown. */
 export function destroyHttpJsonAgents(): void {
@@ -75,34 +70,25 @@ export async function getJsonWithEvidence<T>(
   params: Record<string, string | number | boolean> | undefined,
   timeoutMs: number,
   http: AxiosInstance = sharedHttpClient,
-  provider?: string,
 ): Promise<JsonResponse<T>> {
-  const correlationId = getCorrelationId();
-  const headers: Record<string, string> = {};
-  if (correlationId) {
-    headers["x-correlation-id"] = correlationId;
-  }
   const res = await http
     .get<string>(url, {
-      params: params ? { ...params } : undefined,
+      params,
       timeout: timeoutMs,
       responseType: "text",
       transformResponse: (body: unknown) => body,
       validateStatus: () => true,
-      ...(correlationId ? { headers } : {}),
     })
     .catch((err: unknown) => {
       throw classifyTransportError(err);
     });
   const body = typeof res.data === "string" ? res.data : JSON.stringify(res.data);
   if (res.status < 200 || res.status >= 300) {
-    const snippet = body.slice(0, ERROR_BODY_SNIPPET_CHARS);
-    const providerLabel = provider ? ` (provider: ${provider})` : "";
     throw new HttpJsonError(
       "http",
-      `upstream responded ${res.status}${providerLabel}: ${snippet}`,
+      `upstream responded ${res.status}: ${body.slice(0, EXCERPT_CHARS)}`,
       res.status,
-      snippet,
+      body.slice(0, EXCERPT_CHARS),
     );
   }
   const fullUrl = http.getUri({ url, params });

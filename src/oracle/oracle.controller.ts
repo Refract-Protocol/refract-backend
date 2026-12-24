@@ -1,8 +1,7 @@
 import { Controller, Get } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
-import { OracleStatusResponse } from "../common/oracle-status.schemas";
+import { OracleReading } from "./oracle-reading";
 import { OracleService } from "./oracle.service";
-import { OracleStatusSchema } from "../common/oracle-status.schemas";
 
 /**
  * Exposes the same "real" oracle checks (CoinGecko, Horizon, DeFiLlama —
@@ -16,9 +15,6 @@ import { OracleStatusSchema } from "../common/oracle-status.schemas";
  * calls within a scheduler cycle do not issue duplicate CoinGecko /
  * DeFiLlama requests.  The `cached` field in the response body tells
  * callers whether the data came from cache or a fresh upstream call.
- *
- * The response is parsed through the shared OracleStatusSchema so the
- * published contract and the actual payload cannot drift apart.
  */
 @ApiTags("Oracle")
 @Controller("api/v1/oracle")
@@ -28,8 +24,7 @@ export class OracleController {
   @Get("status")
   @ApiOperation({ summary: "Read current oracle values" })
   @ApiResponse({ status: 200, description: "Current oracle readings" })
-async getStatus(): Promise<OracleStatusResponse> {
-    const readings = await this.oracleService.checkAll();
-    return OracleStatusSchema.parse({ readings });
+  async getStatus(): Promise<{ readings: OracleReading[] }> {
+    return { readings: await this.oracleService.checkAll() };
   }
 }

@@ -27,8 +27,6 @@ export class CacheService implements OnModuleInit, OnModuleDestroy, OnApplicatio
   private readonly logger = new Logger(CacheService.name);
   private readonly client: Redis;
   private closed = false;
-  /** Local in-memory store: key -> { value, expiresAt (epoch ms) or null for no expiry }. */
-  private readonly store = new Map<string, { value: unknown; expiresAt: number | null }>();
 
   constructor(private readonly configService: ConfigService<AppConfig, true>) {
     const configured = this.configService.get("redis", { infer: true });
@@ -51,27 +49,9 @@ export class CacheService implements OnModuleInit, OnModuleDestroy, OnApplicatio
 
   /** Returns the parsed JSON value for `key`, or `null` on miss or error. */
   async get<T>(key: string): Promise<T | null> {
-    const local = this.store.get(key);
-    if (local) {
-      if (local.expiresAt === null || local.expiresAt > Date.now()) {
-        return local.value as T;
-      }
-      this.store.delete(key);
-    }
-
     try {
       const raw = await this.client.get(key);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as T;
-      let expiresAt: number | null = null;
-      try {
-        const pttl = await this.client.pttl(key);
-        if (pttl > 0) expiresAt = Date.now() + pttl;
-      } catch {
-        // Ignore PTTL failures — store without expiry.
-      }
-      this.store.set(key, { value: parsed, expiresAt });
-      return parsed;
+      return raw ? (JSON.parse(raw) as T) : null;
     } catch (err) {
       this.logger.warn(`cache.get("${key}") failed: ${this.errorMessage(err)}`);
       return null;
@@ -80,9 +60,6 @@ export class CacheService implements OnModuleInit, OnModuleDestroy, OnApplicatio
 
   /** Serialises `value` to JSON and stores it under `key` for `ttlSeconds`. */
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
-    const expiresAt = ttlSeconds ? Date.now() + ttlSeconds * 1000 : null;
-    this.store.set(key, { value, expiresAt });
-
     try {
       const serialized = JSON.stringify(value);
       if (ttlSeconds) await this.client.set(key, serialized, "EX", ttlSeconds);
@@ -95,7 +72,6 @@ export class CacheService implements OnModuleInit, OnModuleDestroy, OnApplicatio
   /** Deletes one or more keys (best-effort). */
   async del(...keys: string[]): Promise<void> {
     if (keys.length === 0) return;
-    for (const key of keys) this.store.delete(key);
     try {
       await this.client.del(...keys);
     } catch (err) {
@@ -154,7 +130,6 @@ export class CacheService implements OnModuleInit, OnModuleDestroy, OnApplicatio
   private async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.store.clear();
     try {
       await this.client.quit();
     } catch (error) {

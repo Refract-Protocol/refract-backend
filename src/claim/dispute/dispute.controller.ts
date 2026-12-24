@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   Body,
-  ConflictException,
   Controller,
   Get,
   Param,
@@ -110,6 +109,5 @@ export class DisputeController {
       // A dispute that is already final (upheld/reversed/withdrawn) cannot be resolved again.
       if (err instanceof ConflictException) throw new ConflictException(err.message);
       throw err;
-    }
-  }
+    }  }
 }

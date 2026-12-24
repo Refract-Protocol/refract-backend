@@ -5,7 +5,7 @@ CoinGecko, Horizon and DeFiLlama:
 
 | Module | Status | Behaviour |
 |--------|--------|-----------|
-| `src/oracle/adapters/http-json.ts` (`getJsonWithEvidence`) | **Used by all three adapters.** | Single GET with a per-request timeout. No retry, no `Retry-After` handling, no response-size limit, no rate limit, no cache. |
+| `src/oracle/adapters/http-json.ts` (`getJsonWithEvidence`) | **Used by all three adapters.** | Single GET. No retry, no rate limit, no cache. |
 | `src/oracle/httpClient.ts` (`ProviderHttpClient`) | **Implemented, not yet used by any adapter.** | Retry, time budgets, rate limits, cache. |
 
 Adapters should not call `fetch` directly. Until adapters move to `ProviderHttpClient`,
@@ -17,50 +17,14 @@ the retry, rate-limit and cache sections below do **not** apply to live adapter 
 const { data, evidence } = await getJsonWithEvidence<T>(url, params, timeoutMs, http?);
 ```
 
-- `url`: base URL. `params`: optional query parameters (serialised into the full URL).
-- `timeoutMs`: per-request axios timeout in milliseconds. Adapters pass `ctx.timeoutMs`
-  from `AdapterContext` (`src/oracle/adapters/source-adapter.ts`).
-- `http`: optional axios instance. When omitted, a shared default instance is used, configured
-  with keep-alive HTTP/HTTPS agents. Those agents are torn down by `destroyHttpJsonAgents()`
-  (called on shutdown/tests).
-
-### Timeout
-
-- Each request is sent through axios with `timeout: timeoutMs`. There is no separate
-  connect/read timeout split.
-- A timeout rejects with an `HttpJsonError` of kind `timeout` (see below).
-
-### Retry and size limits
-
-- **No retry** on timeout, network error or 5xx.
-- **No `Retry-After` handling.**
-- **No response-size limit** is enforced by this helper; the body is read in full as text.
-
-### Evidence
-
-- The response body is read as text, hashed with SHA-256, and truncated to a 512-character
-  excerpt.
-- Evidence records: `url` (full URL including params), `status`, `bodySha256`, `bytes`,
-  `excerpt` and `capturedAt`.
-- The body is then parsed with `JSON.parse`. Invalid JSON throws a `SyntaxError`.
-
-### Errors
-
-Failures are thrown as `HttpJsonError` (not `ProviderHttpError`):
-
-- `kind: "timeout"` — axios `ECONNABORTED`/`ETIMEDOUT`; message `request timed out: ...`.
-- `kind: "network"` — other transport failures; message `request failed: ...`.
-- `kind: "http"` — non-2xx responses; message `upstream responded <status>: <excerpt>`, with
-  `status` and `bodyExcerpt` set.
-- `retryable` getter: `true` for `timeout`, `network`, or `status >= 500`.
-- Invalid JSON still throws a `SyntaxError` (not an `HttpJsonError`).
-
-### Correlation ID forwarding
-
-- When an inbound request has a correlation ID (set by
-  `src/common/correlation-id.middleware.ts`), it is read from the active request context and
-  sent on the outbound provider request as the `x-correlation-id` header. If no correlation ID
-  is active (e.g. background jobs or unit tests), the header is omitted entirely.
+- Sends one GET through axios with `timeout: timeoutMs`. Adapters pass `ctx.timeoutMs`.
+- Resolves only for 2xx responses. Any other status rejects with axios's own error.
+- Reads the body as text, then records evidence: `url` (full URL including params), `status`,
+  `bodySha256`, `bytes`, `excerpt` (first 512 characters) and `capturedAt`.
+- Parses the body with `JSON.parse`. Invalid JSON throws a `SyntaxError`.
+- **No retry** on timeout, network error or 5xx. **No `Retry-After` handling.**
+- **Errors are not normalised.** Callers receive raw axios errors or `SyntaxError`, not
+  `ProviderHttpError`.
 
 ## ProviderHttpClient (httpClient.ts)
 

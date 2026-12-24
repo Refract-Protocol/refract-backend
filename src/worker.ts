@@ -24,7 +24,6 @@ async function bootstrap(): Promise<void> {
   process.env.PROCESS_ROLE = "worker";
 
   // Imported after PROCESS_ROLE is fixed so module factories see the role.
-  // Database access is provided by the consolidated module in src/db.
   const { WorkerModule } = await import("./worker/worker.module");
   const { MetricsService } = await import("./metrics/metrics.service");
 

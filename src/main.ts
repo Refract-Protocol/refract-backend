@@ -7,19 +7,19 @@ import { resolveProcessRole } from './runtime/process-role';
 import { installGracefulShutdown } from './runtime/graceful-shutdown';
 import { correlationIdMiddleware } from './common/correlation-id.middleware';
 
-// Every line carries a stable [SANDBOX] marker so log collectors and screen
-// readers can locate the banner even when stdout is redirected to a pipe.
-const SANDBOX_BANNER = [
-  '[SANDBOX] ==============================================================',
-  '[SANDBOX]   SANDBOX_MODE=true — oracle bootstrap skips the Postgres pool',
-  '[SANDBOX]   and uses in-memory stores instead. Not for production use.',
-  '[SANDBOX] ==============================================================',
-].join('\n') + '\n';
-
-// Written in a single process.stdout.write call so the block cannot be
-// interleaved with request logs.
+// Printed to stderr, never stdout, so it never mixes into the JSON a CLI
+// script emits on stdout when SANDBOX_MODE=true.
 function printSandboxBanner(): void {
-  process.stdout.write(SANDBOX_BANNER);
+  process.stderr.write(
+    [
+      '',
+      '==============================================================',
+      '  SANDBOX_MODE=true — oracle bootstrap skips the Postgres pool',
+      '  and uses in-memory stores instead. Not for production use.',
+      '==============================================================',
+      '',
+    ].join('\n') + '\n',
+  );
 }
 
 async function bootstrap(): Promise<void> {
@@ -40,6 +40,14 @@ async function bootstrap(): Promise<void> {
     logger.warn(
       'PROCESS_ROLE is not set: running the API and the payout pipeline in one process. ' +
         'In deployed environments set PROCESS_ROLE=api here and run the worker separately (npm run start:worker).',
+    );
+  }
+
+  // Human-facing notices go to stderr so stdout stays clean for machine-readable output.
+  if (isSandboxMode()) {
+    // eslint-disable-next-line no-console
+    console.error(
+      '\n*** SANDBOX MODE: in-memory/mocked services, no persistence. Not a real environment. ***\n',
     );
   }
 
