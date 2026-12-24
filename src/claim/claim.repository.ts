@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../db/database.service';
+import {
+  computeLossRatio,
+  CoverageAggregate,
+  CoverageTypeKey,
+  LossRatioReport,
+} from '../analytics/loss-ratio';
 
 export interface ClaimRecord {
   id: string;
@@ -432,6 +438,50 @@ export class ClaimRepository {
   }
 
   /**
+   * Per-coverage-type premium and claims-paid totals for the loss-ratio report,
+   * computed by a single SQL aggregate. Only one row per coverage type comes
+   * back, so the cost scales with the number of coverage types rather than with
+   * the total claim count.
+   *
+   * Claims paid are settled claims only; a claim with no settlement contributes
+   * nothing. Sums are cast to text so NUMERIC values reach `BigInt` without
+   * float64 precision loss.
+   */
+  async getLossRatioAggregates(): Promise<CoverageAggregate[]> {
+    const result = await this.db.query<LossRatioAggregateRow>(
+      `WITH premiums AS (
+         SELECT coverage_type, SUM(amount) AS premium_collected
+         FROM premium_revenue
+         GROUP BY coverage_type
+       ),
+       paid AS (
+         SELECT coverage_type, SUM(payout) AS claims_paid
+         FROM claims
+         WHERE status = 'settled'
+         GROUP BY coverage_type
+       )
+       SELECT
+         COALESCE(p.coverage_type, c.coverage_type)::text AS coverage_type,
+         COALESCE(p.premium_collected, 0)::text AS premium_collected,
+         COALESCE(c.claims_paid, 0)::text AS claims_paid
+       FROM premiums p
+       FULL OUTER JOIN paid c ON c.coverage_type = p.coverage_type
+       ORDER BY 1 ASC`,
+    );
+
+    return result.rows.map((row) => ({
+      coverageType: row.coverage_type as CoverageTypeKey,
+      premiumCollected: toBigInt(row.premium_collected),
+      claimsPaid: toBigInt(row.claims_paid),
+    }));
+  }
+
+  /** Loss-ratio report built from {@link getLossRatioAggregates}. */
+  async getLossRatioReport(): Promise<LossRatioReport> {
+    return computeLossRatio(await this.getLossRatioAggregates());
+  }
+
+  /**
    * Single-query aggregate for the public stats summary. Counts settled claims
    * and sums their payouts in the database so the endpoint does not load rows.
    */
@@ -477,6 +527,25 @@ export class ClaimRepository {
       settledClaimCount: toNumber(row.settled_claim_count),
     }));
   }
+}
+
+interface LossRatioAggregateRow {
+  coverage_type: string;
+  premium_collected: string | null;
+  claims_paid: string | null;
+}
+
+/**
+ * Parses a NUMERIC aggregate rendered as text. SUM over 1e7 fixed-point
+ * amounts is integral; a fractional part (never expected) is truncated so
+ * `BigInt` does not throw.
+ */
+function toBigInt(value: string | null | undefined): bigint {
+  if (value === null || value === undefined || value === '') {
+    return 0n;
+  }
+  const [whole] = value.split('.');
+  return BigInt(whole);
 }
 
 function toIsoString(value: string | Date): string {
