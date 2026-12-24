@@ -368,3 +368,24 @@ export function formatReport(report: OracleConfigReport, origin: string): string
   }
   return lines.join("\n");
 }
+
+/**
+ * Validates the config and throws a single aggregated error listing every
+ * invalid feed entry (index, feed id when present, and the failing field/code)
+ * so misconfigured deployments are easy to debug. Valid configs pass through.
+ */
+export function assertValidOracleConfig(
+  config: OracleConfigFile,
+  context: ValidationContext
+): OracleConfigReport {
+  const report = validateOracleConfig(config, context);
+  if (report.errors.length > 0) {
+    const details = report.errors
+      .map((issue) => `  - [${issue.feed}] ${issue.code}: ${issue.message}`)
+      .join("\n");
+    throw new Error(
+      `Invalid oracle feed config: ${report.errors.length} error(s) across ${report.feedCount} feed(s)\n${details}`
+    );
+  }
+  return report;
+}

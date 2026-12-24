@@ -12,6 +12,7 @@
  */
 import { Pool } from "pg";
 import { OracleDeadLetterRepository } from "../src/oracle/oracle-dead-letter.repository";
+import { EXIT_SUCCESS, EXIT_USAGE_ERROR } from "../src/common/cli-exit-codes";
 
 export interface ReplayFailure {
   messageId: string;
@@ -88,7 +89,7 @@ async function main(): Promise<void> {
       case "replay": {
         const id = flag("--id");
         if (id) {
-          const failures: ReplayFailure[] = [];
+const failures: ReplayFailure[] = [];
           let succeeded = 0;
           try {
             const outcome = await deadLetters.replay(id);
@@ -102,16 +103,28 @@ async function main(): Promise<void> {
             failures.push({ messageId: id, reason: errorReason(err) });
           }
           printReplayReport({ succeeded, failures });
+          const replayed = succeeded;
+          const failed = failures.length;
+          console.log(`Replay summary: replayed=${replayed} failed=${failed}`);
           if (failures.length > 0) {
-            process.exitCode = 1;
+            process.exitCode = EXIT_USAGE_ERROR;
+          } else {
+            process.exitCode = EXIT_SUCCESS;
           }
         } else {
-          const limit = parseInt(flag("--limit") ?? "100", 10);
+const limit = parseInt(flag("--limit") ?? "100", 10);
           const pending = await deadLetters.listPending(limit);
           const report = await replayRows(pending, (deadLetterId) => deadLetters.replay(deadLetterId));
           printReplayReport(report);
-          if (report.failures.length > 0) {
-            process.exitCode = 1;
+          const counts = await deadLetters.replayPending(limit);
+          console.log(counts);
+          const replayed = counts.inserted + counts.duplicate;
+          const failed = counts.failed;
+          console.log(`Replay summary: replayed=${replayed} failed=${failed}`);
+          if (report.failures.length > 0 || failed > 0) {
+            process.exitCode = EXIT_USAGE_ERROR;
+          } else {
+            process.exitCode = EXIT_SUCCESS;
           }
         }
         break;

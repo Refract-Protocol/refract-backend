@@ -13,7 +13,7 @@ import { OracleModule } from './oracle/oracle.module';
 import { OracleBootstrapModule } from './oracle/bootstrap/oracle-bootstrap.module';
 import { OracleAdminModule } from './oracle/admin/oracle-admin.module';
 import { ConsensusModule } from './oracle/consensus/consensus.module';
-import { DatabaseModule } from './database/database.module';
+import { DatabaseModule } from './db/database.module';
 import { RedisModule } from './redis/redis.module';
 import { CacheModule } from './cache/cache.module';
 import { LeaderModule } from './leader/leader.module';
