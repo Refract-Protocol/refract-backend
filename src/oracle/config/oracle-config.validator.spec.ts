@@ -76,6 +76,17 @@ describe("validateOracleConfig", () => {
     expect(codes(cfg).errors).toContain("QUORUM_EXCEEDS_INDEPENDENT_SOURCES");
   });
 
+  it("treats a zero-weight source as disabled when counting toward quorum", () => {
+    const cfg = config({
+      sources: [
+        { id: "a", adapter: "coingecko", weight: 1 },
+        { id: "b", adapter: "horizon", weight: 0 },
+      ],
+    });
+    expect(independentSourceCount(resolveFeeds(cfg)[0])).toBe(1);
+    expect(codes(cfg).errors).toContain("QUORUM_EXCEEDS_INDEPENDENT_SOURCES");
+  });
+
   it("rejects a freshness window shorter than the poll interval", () => {
     const result = codes(config({ pollIntervalMs: 60_000, freshnessWindowMs: 30_000 }));
     expect(result.errors).toContain("FRESHNESS_SHORTER_THAN_POLL");
@@ -214,6 +225,16 @@ describe("loadOracleConfig", () => {
     );
     expect(() => loadOracleConfig({ ORACLE_FEEDS_JSON: "{nope" })).toThrow(OracleConfigParseError);
     expect(() => loadOracleConfig({ ORACLE_FEEDS_JSON: "{}", ORACLE_FEEDS_FILE: "/x" })).toThrow(/only one/);
+  });
+
+  it("rejects two feeds sharing an id and names the id", () => {
+    const [feed] = config().feeds;
+    const raw = JSON.stringify({ ...config(), feeds: [feed, { ...feed, id: "other" }, feed] });
+    const duplicate = /feed id "depeg" is defined more than once \(feeds\[0\], feeds\[2\]\)/;
+    expect(() => loadOracleConfig({ ORACLE_FEEDS_JSON: raw })).toThrow(duplicate);
+    expect(() => assertOracleConfigAtStartup({ ORACLE_FEEDS_JSON: raw })).toThrow(duplicate);
+    // Sandbox mode downgrades validator errors, but must not load an ambiguous config.
+    expect(() => assertOracleConfigAtStartup({ ORACLE_FEEDS_JSON: raw, SANDBOX_MODE: "true" })).toThrow(duplicate);
   });
 
   it("rejects unknown keys so typos do not silently fall back to defaults", () => {

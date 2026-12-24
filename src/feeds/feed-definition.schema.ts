@@ -5,6 +5,32 @@ const COVERAGE_TYPES = Object.keys(COVERAGE_CATALOG) as [CoverageType, ...Covera
 
 export const FEED_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
+/** Feed ids that appear more than once, in first-seen order. */
+export function duplicateFeedIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  return [...duplicates];
+}
+
+/**
+ * Uniqueness refinement for a list of feed definitions. Without it, two
+ * entries sharing an id both load and the later one shadows the earlier.
+ */
+export function refineUniqueFeedIds(feeds: ReadonlyArray<{ id: string }>, ctx: z.RefinementCtx): void {
+  const ids = feeds.map((feed) => feed.id);
+  for (const id of duplicateFeedIds(ids)) {
+    const positions = ids.flatMap((other, index) => (other === id ? [`feeds[${index}]`] : []));
+    ctx.addIssue({
+      code: "custom",
+      message: `feed id "${id}" is defined more than once (${positions.join(", ")})`,
+    });
+  }
+}
+
 /** Max freshness window: one day. Longer windows would let stale readings settle claims. */
 const MAX_FRESHNESS_WINDOW_SECONDS = 86_400;
 

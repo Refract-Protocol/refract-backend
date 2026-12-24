@@ -9,6 +9,8 @@ import { createHash } from "crypto";
  * (see consensus.property.spec.ts).
  *
  * Pipeline for one evaluation:
+ *   0. Skip sources with weight 0: they are disabled, so they take no part in
+ *      any later step and are only listed in `disabledSources`.
  *   1. Screen each observation: malformed or duplicated sources are
  *      `invalid`, old ones are `stale`.
  *   2. Take the median of the fresh values as the screening center.
@@ -25,7 +27,7 @@ export interface SourceObservation {
   sourceId: string;
   /** The reported value, in the coverage type's natural unit. */
   value: number;
-  /** Voting weight. Must be finite and >= 0. */
+  /** Voting weight. Must be finite and >= 0; 0 means the source is disabled. */
   weight: number;
   /** When the source observed the value (epoch milliseconds). */
   observedAt: number;
@@ -91,8 +93,10 @@ export interface ConsensusDecision {
   outlierSources: string[];
   staleSources: string[];
   invalidSources: string[];
+  /** Sources skipped because their weight is 0. They never affect the outcome. */
+  disabledSources: string[];
   agreeingWeight: number;
-  /** Weight of every distinct source that reported, valid or not. */
+  /** Weight of every distinct enabled source that reported, valid or not. */
   totalWeight: number;
   /** Earliest observedAt among agreeing sources (ms); null unless agreed. */
   sourceTimestamp: number | null;
@@ -191,12 +195,20 @@ export function evaluateConsensus(
     else bySource.set(id, [obs]);
   }
 
+  const disabled: string[] = [];
   const invalid: string[] = [];
   const stale: string[] = [];
   const fresh: SourceObservation[] = [];
   let totalWeight = 0;
 
   for (const [id, copies] of bySource) {
+    // Only skip when every copy is zero-weight. Conflicting copies of one id
+    // still fall through to the duplicate check below.
+    if (copies.every((c) => c?.weight === 0)) {
+      disabled.push(id);
+      continue;
+    }
+
     // Every source that reported counts toward the quorum denominator, so a
     // misbehaving source cannot shrink the bar by sending garbage.
     const usableWeights = copies.map((c) => c.weight).filter(isUsableWeight);
@@ -228,6 +240,7 @@ export function evaluateConsensus(
   const base = {
     invalidSources: invalid.sort(),
     staleSources: stale.sort(),
+    disabledSources: disabled.sort(),
     totalWeight,
     evaluatedAt: now,
   };

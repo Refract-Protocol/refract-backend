@@ -93,7 +93,7 @@ function permuted<T>(xs: T[]): fc.Arbitrary<T[]> {
 }
 
 function sortedLists(d: ConsensusDecision) {
-  return [d.agreeingSources, d.outlierSources, d.staleSources, d.invalidSources];
+  return [d.agreeingSources, d.outlierSources, d.staleSources, d.invalidSources, d.disabledSources];
 }
 
 // ---------------------------------------------------------------- median
@@ -324,7 +324,8 @@ describe("evaluateConsensus — fuzz", () => {
         const counts = new Map<string, number>();
         for (const o of xs) counts.set(o.sourceId, (counts.get(o.sourceId) ?? 0) + 1);
         for (const [id, n] of counts) {
-          if (n > 1 && !d.invalidSources.includes(id)) return false;
+          const disabled = xs.every((o) => o.sourceId !== id || o.weight === 0);
+          if (n > 1 && !(disabled ? d.disabledSources : d.invalidSources).includes(id)) return false;
         }
         return true;
       })
@@ -333,6 +334,22 @@ describe("evaluateConsensus — fuzz", () => {
 });
 
 describe("evaluateConsensus — properties", () => {
+  it("ignores zero-weight sources entirely", () => {
+    fc.assert(
+      fc.property(
+        freshUniqueObs(finite),
+        fc.array(hostileNumber, { maxLength: 5 }),
+        validPolicy,
+        (enabled, disabledValues, p) => {
+          const disabled = disabledValues.map((value, i) => ({ sourceId: `off${i}`, value, weight: 0, observedAt: NOW }));
+          const a = evaluateConsensus([...enabled, ...disabled], p, NOW);
+          const b = evaluateConsensus(enabled, p, NOW);
+          expect({ ...a, decisionId: "", disabledSources: [] }).toEqual({ ...b, decisionId: "" });
+        }
+      )
+    );
+  });
+
   it("does not depend on observation order", () => {
     fc.assert(
       fc.property(

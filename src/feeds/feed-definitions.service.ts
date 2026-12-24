@@ -52,14 +52,21 @@ const truthy = (value: string | undefined): boolean =>
 
 /**
  * Source of truth for oracle feed definitions is the append-only
- * `oracle_feed_definitions` table. This service writes new versions and keeps
- * an in-memory copy of the latest version of every feed.
+* `oracle_feed_definitions` table. This service writes new versions and keeps
+ * an in-process snapshot of the latest version of every feed. Oracle ticks and
+ * admin reads are served from the snapshot and never query the table, so query
+ * cost does not depend on tick frequency.
  *
- * The copy is loaded once at startup (`onModuleInit`) and served from memory
+* The copy is loaded once at startup (`onModuleInit`) and served from memory
  * by the feeds controller and the monitor, so a request never pays a storage
  * read. It changes only when:
  *  - this instance writes a feed (the written version replaces the cached one), or
  *  - something calls `refresh()` explicitly (tests, admin actions).
+ *
+ * A write on this instance updates the snapshot before it returns, so the next
+ * tick sees it. Writes from other instances arrive with the periodic reload,
+ * every FEED_DEFINITIONS_RELOAD_MS (default 15 s). A failed reload keeps the
+ * last good snapshot.
  *
  * Startup fails loudly when the stored definitions are invalid or cannot be
  * read, like `assertOracleConfigAtStartup`; `SANDBOX_MODE=true` downgrades
@@ -135,7 +142,11 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
     return this.cache.get(feedKey);
   }
 
-  /** Served from memory; never reads storage. See `refresh()` to reload. */
+/**
+   * Served from the in-process snapshot, not a fresh query. It always includes
+   * this instance's own writes and is at most one `FEED_DEFINITIONS_RELOAD_MS`
+   * interval behind writes made by other instances. See `refresh()` to reload.
+   */
   async listLatest(): Promise<FeedDefinitionRecord[]> {
     return [...this.cache.values()];
   }
@@ -188,8 +199,9 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
   async create(input: CreateFeedInput, actor: string): Promise<FeedDefinitionRecord> {
     const { feedKey, ...definition } = input;
     const record = await this.insertVersion(feedKey, 1, definition, null, "create", actor);
+    this.applyToSnapshot(record);
     await this.invalidateActiveCache();
-    this.cache.set(record.feedKey, record);
+this.cache.set(record.feedKey, record);
     return record;
   }
 
@@ -223,8 +235,9 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
       "update",
       actor,
     );
+    this.applyToSnapshot(record);
     await this.invalidateActiveCache();
-    this.cache.set(record.feedKey, record);
+this.cache.set(record.feedKey, record);
     return record;
   }
 
@@ -260,9 +273,35 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Drops the active feed list from the shared cache (best-effort). */
+  private async invalidateActiveCache(): Promise<void> {
+    await this.cacheService.del(ACTIVE_FEEDS_CACHE_KEY);
+  }
+
+  /**
+   * Puts a record in the snapshot unless a newer version is already there.
+   * Versions only ever increase, so a reload that started before a write
+   * cannot roll that write back.
+   */
+  private applyToSnapshot(record: FeedDefinitionRecord): void {
+    const cached = this.cache.get(record.feedKey);
+    if (!cached || record.version >= cached.version) this.cache.set(record.feedKey, record);
+  }
+
+  private async loadLatestFromDb(): Promise<FeedDefinitionRecord[]> {
+    const result = await this.db.query<FeedRow>(
+      `SELECT DISTINCT ON (feed_key)
+              feed_key, version, definition, previous_definition, change_type, changed_by, changed_at
+         FROM oracle_feed_definitions
+        ORDER BY feed_key, version DESC`,
+    );
+    return result.rows.map(toRecord);
+  }
+
   private async safeRefresh(): Promise<void> {
     try {
-      await this.refresh();
+// The table is append-only, so feeds never disappear and merging is enough.
+      for (const record of await this.loadLatestFromDb()) this.applyToSnapshot(record);
     } catch (err) {
       // Keep serving the last good snapshot; the next interval retries.
       this.logger.warn(`Feed definition reload failed: ${(err as Error).message}`);
