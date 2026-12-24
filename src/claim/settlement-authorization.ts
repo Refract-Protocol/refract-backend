@@ -64,3 +64,22 @@ export function authorizeSettlement(
     } as SettlementAuthorization,
   };
 }
+
+/**
+ * Verifies that a previously issued authorization is still usable at `now`.
+ * An authorization whose deadline has passed (including exactly at the
+ * boundary) is rejected with the same `{ ok: false, reason }` shape used for
+ * invalid signatures, so callers can handle every rejection uniformly.
+ */
+export function verifySettlementAuthorization(
+  authorization: SettlementAuthorization,
+  now: number = Date.now(),
+): AuthorizationOutcome {
+  if (now >= authorization.deadline) {
+    return {
+      ok: false,
+      reason: `authorization expired at ${new Date(authorization.deadline).toISOString()}`,
+    };
+  }
+  return { ok: true, authorization };
+}
