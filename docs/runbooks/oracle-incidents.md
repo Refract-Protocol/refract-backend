@@ -63,13 +63,44 @@ on the stack. Skipping this is a deviation from policy.
 Every runbook starts with read-only commands. Do not run a settlement or a
 non-dry-run scan to "see what happens".
 
+### 0.6 Alert and metric sources of truth
+
+The code is authoritative; if this page disagrees with it, trust the code and
+fix this page.
+
+- **Alerts:** every alert goes through `AlertingService.emit()`
+  (`src/alerting/alerting.service.ts`), which logs `[severity] title: message`.
+  It holds no thresholds of its own. Each caller decides when to emit.
+- **Metrics:** names and labels are defined in `src/metrics/metrics.service.ts`.
+- **Routing:** the deduplication, re-notify, and escalation delays are
+  `DEFAULT_ROUTING_CONFIG` in `src/alerting/alerting.service.ts`. The `ALERT_*`
+  variables in `.env.example` are not read by the code in this snapshot.
+
+| Signal | Where the threshold is set |
+|---|---|
+| `Oracle feed stale` alert | `ORACLE_STALENESS_THRESHOLD_SECONDS` and `ORACLE_ALERT_CONSECUTIVE_BREACHES`, read in `src/oracle/oracle-feed.monitor.ts` (**not wired**, see below) |
+| `Oracle feed divergent` alert | `ORACLE_DISPERSION_THRESHOLD` and `ORACLE_ALERT_CONSECUTIVE_BREACHES`, same file (**not wired**) |
+| `Relayer balance warning` / `critical` / `exhausted` alerts, `refract_relayer_alert_tier` | `RELAYER_BALANCE_*` and `RELAYER_RUNWAY_*`, read in `src/stellar/relayer-monitor/relayer-monitor.config.ts` |
+| Dead-letter backlog warning in the health detail, `refract_oracle_dead_letter_queue_depth` | `ORACLE_DEAD_LETTER_WARN_THRESHOLD`, read in `src/config/configuration.ts` |
+| Claim evaluation `Oracle data stale` | Hard-coded: `STALENESS_LIMIT_SECONDS` (1800 s) in `src/claim/claim.service.ts` |
+
+`OracleFeedMonitor` is not registered in any Nest module in this snapshot, so
+the two feed alerts do not fire. Do not wait for them; use the triggers in each
+section. See the [alert runbook](../oracle-alert-runbook.md) for each alert.
+
 ---
 
 ## 1. Feed is stale
 
-**Trigger:** Scheduler logs `Oracle refresh failed`; `refract_oracle_checks_total{outcome="failure"}`
-is rising; claim evaluation logs `Oracle data stale (...s old)` (the limit is
-1800 s, `STALENESS_LIMIT_SECONDS` in `claim.service.ts`).
+**Trigger:** Any of these:
+
+- `refract_oracle_ticks_total{outcome="provider_error"}` is rising: the refresh
+  threw, or every reading came back degraded.
+- `refract_scheduler_runs_total{scheduler="oracle",outcome="failure"}` is rising
+  and the scheduler logs `Oracle refresh failed (consecutive failures: N)`.
+- Claim evaluation returns the reason `Oracle data stale (...s old)` (the limit
+  is hard-coded at 1800 s, `STALENESS_LIMIT_SECONDS` in
+  `src/claim/claim.service.ts`).
 
 **Steps:**
 
@@ -82,8 +113,11 @@ is rising; claim evaluation logs `Oracle data stale (...s old)` (the limit is
 2. Check failure counters:
 
    ```bash
-   curl -s "$API/metrics" | grep refract_oracle_checks_total
+   curl -s "$API/metrics" | grep -E 'refract_oracle_ticks_total|refract_scheduler_runs_total\{.*scheduler="oracle"'
    ```
+
+   `refract_oracle_checks_total` only counts adapter egress requests here
+   (`coverage_type="egress:..."`), so it does not show per-coverage failures.
 
 3. Check upstream reachability (only the provider for the stale feed):
 
@@ -97,7 +131,8 @@ is rising; claim evaluation logs `Oracle data stale (...s old)` (the limit is
    - **Provider down or rate-limited:** wait and re-check. Do not hand-write
      readings into `oracle_events` or the chain.
    - **Timeouts only:** consider raising `ORACLE_HTTP_TIMEOUT_MS` (default
-     5000) in configuration, and restart. Treat as a two-person change.
+     set in `src/config/configuration.ts`), and restart. Treat as a
+     two-person change.
    - **Backend error (logs show exceptions in the refresh path):** capture the
      stack trace and escalate to the backend owner.
 
@@ -110,9 +145,11 @@ policies are not paid on silence. This is the intended fail-safe.
 
 ## 2. Sources diverge beyond tolerance
 
-**Important:** there is **no** implemented corroboration or divergence check
-(architecture §4). Divergence is found by an operator comparing values, or by
-noticing an unexpected trigger. A divergence alert is **PLANNED**.
+**Important:** no divergence alert fires in this snapshot. `OracleFeedMonitor`
+defines an `Oracle feed divergent` alert (threshold:
+`ORACLE_DISPERSION_THRESHOLD`), but it is not wired (§0.6), and no dispersion
+metric is exported. Divergence is found by an operator comparing values, or by
+noticing an unexpected trigger.
 
 **Trigger:** an operator notices a live value that disagrees with an
 independent fetch of the same provider or another source, or a trigger that
@@ -147,9 +184,12 @@ behaviour operators see as "tripped" is one of these existing fail-safes:
 
 - degraded readings (`OracleService.degraded()`) are non-triggering and never
   published;
-- a claim whose settlement fails for three scheduled scans is moved to the
-  dead-letter list and stops retrying automatically;
-- `ReconciliationService` logs `stuck-settlement` after 12 recorded failures.
+- a claim whose settlement fails three times is moved to the dead-letter list
+  and stops retrying automatically (hard-coded in `src/claim/claim.service.ts`);
+- `ReconciliationService` logs `RECONCILIATION [stuck-settlement]` once a policy
+  reaches `MAX_SETTLEMENT_RETRIES` recorded failures (hard-coded at 12 in
+  `src/claim/reconciliation.service.ts`). The dead-letter step above stops
+  retries at three, so do not rely on this log line as the first signal.
 
 A general circuit breaker is **PLANNED**.
 
@@ -176,8 +216,10 @@ A general circuit breaker is **PLANNED**.
    ```
 
 4. Find the root cause before retrying. Common causes are the relayer key or
-   balance (`RELAYER_MIN_BALANCE`), the pool contract, or RPC health. Check
-   `GET /health` and the Soroban RPC URL.
+   balance, the pool contract, or RPC health. For the balance, check
+   `refract_relayer_alert_tier` (0=ok, 1=warning, 2=critical, 3=exhausted) and
+   the `Relayer balance ...` alerts; §0.6 says where their thresholds are set.
+   Check `GET /health` and the Soroban RPC URL.
 
 5. Retry only after the cause is fixed. A dry run is safe:
 
@@ -274,7 +316,7 @@ policy.
 
    ```bash
    curl -s "$API/health"
-   curl -s "$API/metrics" | grep -E "refract_oracle_checks_total|refract_scheduler_runs_total"
+   curl -s "$API/metrics" | grep -E "refract_oracle_ticks_total|refract_scheduler_runs_total"
    ```
 
 4. Run a dry-run scan and review the output before any real run:
@@ -301,6 +343,6 @@ to be reviewed and approved (§0.2).
   in this snapshot. Dry runs and force settle cannot be confirmed here.
 - Column names for `relayer_transaction_audit` and `claims` are not in the
   schema fragment here; check the migrations before running SQL.
-- There is no pause, circuit breaker, divergence alert, or evidence hash
-  chain. These are the first items to build when this document is next
-  reviewed.
+- There is no wired circuit breaker, staleness or divergence alert (§0.6), or
+  evidence hash chain. These are the first items to build when this document
+  is next reviewed.

@@ -190,6 +190,30 @@ describe("validateOracleConfig", () => {
     expect(() => parseOracleConfig(raw, "test")).toThrow(/depeg/);
   });
 
+  it("reports an unknown top-level key when the config did not go through the parser", () => {
+    const typo = { ...config(), defualts: {} } as OracleConfigFile;
+    expect(validateOracleConfig(typo, { network: "testnet" }).errors).toEqual([
+      expect.objectContaining({ code: "UNKNOWN_TOP_LEVEL_KEY", feed: "(config)", field: "defualts" }),
+    ]);
+  });
+
+  it("names every unknown top-level key, even when other fields are invalid", () => {
+    const { feeds: _feeds, ...rest } = config();
+    let issues: string[] = [];
+    try {
+      parseOracleConfig({ ...rest, feedz: [], extra: 1 }, "test");
+    } catch (error) {
+      issues = (error as OracleConfigParseError).issues;
+    }
+    expect(issues).toEqual(
+      expect.arrayContaining([
+        '(config): feedz: unknown top-level key "feedz"',
+        '(config): extra: unknown top-level key "extra"',
+        "(config): feeds: Required",
+      ])
+    );
+  });
+
   it("accepts the documented example config", () => {
     const example = parseOracleConfig(JSON.parse(readFileSync(EXAMPLE_PATH, "utf8")), "example");
     expect(validateOracleConfig(example, { network: "testnet" }).errors).toEqual([]);
@@ -298,6 +322,36 @@ describe("oracle-config-lint CLI", () => {
     const bad = run(["--file", "/bad.json"], {}, files);
     expect(bad.code).toBe(1);
     expect(bad.err).toMatch(/FRESHNESS_SHORTER_THAN_POLL/);
+  });
+
+  it("prints one line per bad feed, starting with the feed, then the field", () => {
+    const base = config().feeds[0];
+    const cfg: OracleConfigFile = {
+      ...config(),
+      feeds: [
+        { ...base, id: "feed-one", quorum: { minSources: 4 } },
+        { ...base, id: "feed-two", freshnessWindowMs: 1_000, publish: { minIntervalMs: 0 } },
+      ],
+    };
+    const { code, err } = run(["--file", "/bad.json"], {}, { "/bad.json": JSON.stringify(cfg) });
+    const [, ...lines] = err.split("\n");
+    expect(code).toBe(1);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^feed-one: quorum\.minSources: quorum\.minSources is 4 /);
+    expect(lines[1]).toMatch(/^feed-two: freshnessWindowMs: freshnessWindowMs \(1000\) /);
+  });
+
+  it("names the feed, or its index when it has no id, on malformed entries", () => {
+    const base = config().feeds[0];
+    const { id: _id, ...noId } = base;
+    const cfg = { ...config(), feeds: [{ ...base, pollIntervalMs: "fast" }, noId] };
+    const { code, err } = run(["--file", "/bad.json"], {}, { "/bad.json": JSON.stringify(cfg) });
+    const [, ...lines] = err.split("\n");
+    expect(code).toBe(2);
+    expect(lines).toEqual([
+      expect.stringMatching(/^depeg: feeds\.0\.pollIntervalMs: /),
+      expect.stringMatching(/^feeds\[1\]: feeds\.1\.id: /),
+    ]);
   });
 
   it("checks against the requested network and honours --strict", () => {
