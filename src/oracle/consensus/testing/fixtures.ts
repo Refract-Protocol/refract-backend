@@ -60,3 +60,15 @@ export const candidate = (policyId = "pol-1", feedId = "StablecoinDepeg", expire
   feedId,
   policyExpiresAt: now + expiresInMs,
 });
+
+/**
+ * Observation times around the consensus window `[at - maxReadingAgeMs, at]`,
+ * which is inclusive on both ends.
+ */
+export const windowBoundaryCases = (at: number, maxReadingAgeMs: number) => [
+  { name: "1 ms before the window start", observedAt: at - maxReadingAgeMs - 1, counted: false },
+  { name: "exactly at the window start", observedAt: at - maxReadingAgeMs, counted: true },
+  { name: "strictly inside the window", observedAt: at - 1, counted: true },
+  { name: "exactly at the window end", observedAt: at, counted: true },
+  { name: "1 ms after the window end", observedAt: at + 1, counted: false },
+];

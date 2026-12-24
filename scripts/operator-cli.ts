@@ -135,12 +135,21 @@ export function buildUsage(sections: UsageSection[] = USAGE_SECTIONS): string {
 
 export const USAGE = buildUsage();
 
-const MUTATIONS: Record<string, { action: MutationAction; destructive: boolean }> = {
-  pause: { action: "pause_feed", destructive: true },
-  resume: { action: "resume_feed", destructive: false },
-  quarantine: { action: "quarantine_source", destructive: true },
-  unquarantine: { action: "unquarantine_source", destructive: false },
+const MUTATIONS: Record<string, { action: MutationAction; label: string; destructive: boolean }> = {
+  pause: { action: "pause_feed", label: "Pause feed", destructive: true },
+  resume: { action: "resume_feed", label: "Resume feed", destructive: false },
+  quarantine: { action: "quarantine_source", label: "Quarantine source", destructive: true },
+  unquarantine: { action: "unquarantine_source", label: "Release source", destructive: false },
 };
+
+/**
+ * Text shown when a high-impact command is run without --yes. Leads with the
+ * action and target in plain words (no colour or cursor control), so it reads
+ * correctly when piped or spoken by a screen reader.
+ */
+export function confirmationMessage(command: string, target: string): string {
+  return `${MUTATIONS[command].label} ${target}? Not applied: re-run with --yes to confirm, or --dry-run to preview`;
+}
 
 export interface ParsedArgs {
   command: string;
@@ -277,7 +286,10 @@ async function main(): Promise<void> {
       const target = positional[0];
       if (!target) throw new CliUsageError(`${command} requires a target`);
       const dryRun = flags["dry-run"] === true;
-      requireConfirmation(command, target, flags);
+requireConfirmation(command, target, flags);
+      if (destructive && !dryRun && flags.yes !== true) {
+        throw new CliUsageError(confirmationMessage(command, target));
+      }
       const res = await ops.mutate({
         action,
         target,
