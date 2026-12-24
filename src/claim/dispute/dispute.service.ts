@@ -209,135 +209,150 @@ export class DisputeService implements OnApplicationBootstrap {
     if (input.note !== undefined && input.note.length > MAX_FREE_TEXT_LENGTH) {
       throw new BadRequestException(`note must not exceed ${MAX_FREE_TEXT_LENGTH} characters`);
     }
-    await this.inTransaction(async (client) => {
-      const row = (
-        await client.query<{ status: DisputeStatus; decisionId: string; policyId: string; settlementStatus: string; amount: string }>(
-          `SELECT d.status, d.decision_id AS "decisionId", d.policy_id AS "policyId",
-                  cs.status AS "settlementStatus", cs.amount::text AS amount
-             FROM claim_disputes d
-             JOIN claim_settlements cs ON cs.decision_id = d.decision_id
-            WHERE d.id = $1
-            FOR UPDATE OF d, cs`,
+    const record = await this.inTransaction(async (client) => {
+      const current = (
+        await client.query<{ status: DisputeStatus }>(
+          `SELECT status FROM claim_disputes WHERE id = $1 FOR UPDATE`,
           [id]
         )
       ).rows[0];
-      if (!row) throw new NotFoundException(`Unknown dispute ${id}`);
-      if (TRANSITIONS[row.status].length === 0) {
-        throw new ConflictException(`Dispute ${id} is already ${row.status} and cannot be resolved again`);
-      }
-      if (!TRANSITIONS[row.status].includes(input.to)) {
-        throw new ConflictException(`Cannot move dispute from ${row.status} to ${input.to}`);
-      }
-
-      if (input.to === "reversed") {
-        if (!input.replacementDecisionId?.trim()) {
-          throw new BadRequestException("replacementDecisionId is required to reverse a decision");
-        }
-        if (row.settlementStatus !== "confirmed") {
-          throw new ConflictException(`Settlement for ${row.decisionId} is ${row.settlementStatus}; cannot reverse`);
-        }
-        // The original payout stays confirmed; the owed reconciliation is booked once per decision.
-        await client.query(
-          `INSERT INTO settlement_reversals (dispute_id, decision_id, policy_id, amount)
-           VALUES ($1, $2, $3, $4)`,
-          [id, row.decisionId, row.policyId, row.amount]
+      if (!current) throw new NotFoundException(`Unknown dispute ${id}`);
+      if (!TRANSITIONS[current.status].includes(input.to)) {
+        throw new ConflictException(
+          `Dispute ${id} is ${current.status} and cannot transition to ${input.to}`
         );
       }
-
-      const updated = await client.query(
-        `UPDATE claim_disputes
-            SET status = $2,
-                resolution_note = COALESCE($3, resolution_note),
-                replacement_decision_id = COALESCE($4, replacement_decision_id),
-                bond_status = COALESCE($5, bond_status),
-                resolved_at = CASE WHEN $6 THEN now() ELSE resolved_at END,
-                updated_at = now()
-          WHERE id = $1 AND status = $7`,
-        [
-          id,
-          input.to,
-          input.note ?? null,
-          input.to === "reversed" ? input.replacementDecisionId!.trim() : null,
-          BOND_ON_RESOLUTION[input.to] ?? null,
-          input.to !== "under_review",
-          row.status,
-        ]
-      );
-      if (updated.rowCount === 0) throw new ConflictException(`Dispute ${id} changed concurrently; retry`);
-    }).catch((err) => {
-      if ((err as { code?: string }).code === UNIQUE_VIOLATION) {
-        throw new ConflictException("Decision already reversed or replacement decision already in use");
-      }
-      throw err;
+      await this.applyTransition(client, id, current.status, input);
+      return this.load(client, id);
     });
-
-    const record = await this.get(id);
     await this.afterChange(record, input.to, input.actor);
     return record;
+  }
+
+  async resolve(id: string, input: TransitionDisputeInput): Promise<DisputeRecord> {
+    this.assertUuid(id);
+    if (input.note !== undefined && input.note.length > MAX_FREE_TEXT_LENGTH) {
+      throw new BadRequestException(`note must not exceed ${MAX_FREE_TEXT_LENGTH} characters`);
+    }
+    const record = await this.inTransaction(async (client) => {
+      const current = (
+        await client.query<{ status: DisputeStatus }>(
+          `SELECT status FROM claim_disputes WHERE id = $1 FOR UPDATE`,
+          [id]
+        )
+      ).rows[0];
+      if (!current) throw new NotFoundException(`Unknown dispute ${id}`);
+      if (current.status !== "open" && current.status !== "under_review") {
+        throw new ConflictException(
+          `Dispute ${id} is already ${current.status} and can no longer be resolved`
+        );
+      }
+      if (!TRANSITIONS[current.status].includes(input.to)) {
+        throw new ConflictException(
+          `Dispute ${id} is ${current.status} and cannot transition to ${input.to}`
+        );
+      }
+      await this.applyTransition(client, id, current.status, input);
+      return this.load(client, id);
+    });
+    await this.afterChange(record, input.to, input.actor);
+    return record;
+  }
+
+  private async applyTransition(
+    client: PoolClient,
+    id: string,
+    from: DisputeStatus,
+    input: TransitionDisputeInput,
+  ): Promise<void> {
+    const bondStatus = BOND_ON_RESOLUTION[input.to];
+    await client.query(
+      `UPDATE claim_disputes
+          SET status = $2,
+              resolution_note = COALESCE($3, resolution_note),
+              replacement_decision_id = COALESCE($4, replacement_decision_id),
+              bond_status = COALESCE($5, bond_status),
+              resolved_at = CASE WHEN $2 IN ('upheld','reversed','withdrawn') THEN now() ELSE resolved_at END
+        WHERE id = $1`,
+      [id, input.to, input.note ?? null, input.replacementDecisionId ?? null, bondStatus ?? null]
+    );
+    this.logger.log(`Dispute ${id} transitioned ${from} -> ${input.to}`);
+  }
+
+  private async load(client: PoolClient, id: string): Promise<DisputeRecord> {
+    const row = (await client.query<DisputeRow>(`${SELECT_DISPUTE} WHERE d.id = $1`, [id])).rows[0];
+    if (!row) throw new NotFoundException(`Unknown dispute ${id}`);
+    return this.toRecord(row);
   }
 
   async get(id: string): Promise<DisputeRecord> {
     this.assertUuid(id);
     const row = (await this.db.query<DisputeRow>(`${SELECT_DISPUTE} WHERE d.id = $1`, [id])).rows[0];
     if (!row) throw new NotFoundException(`Unknown dispute ${id}`);
-    return toRecord(row);
+    return this.toRecord(row);
   }
 
-  /** Refreshes `refract_claim_disputes_open`. Failures are logged, never thrown into the request path. */
-  async refreshOpenGauge(): Promise<void> {
-    try {
-      const { rows } = await this.db.query<{ count: string }>(
-        `SELECT count(*)::text AS count FROM claim_disputes WHERE status IN ('open', 'under_review')`
-      );
-      this.metrics.recordOpenDisputes(Number(rows[0].count));
-    } catch (err) {
-      this.logger.warn(`Open-dispute gauge not refreshed: ${(err as Error).message}`);
-    }
-  }
-
-  private async afterChange(
-    record: DisputeRecord,
-    kind: "opened" | Exclude<DisputeStatus, "open">,
-    actor: string
-  ): Promise<void> {
-    await this.refreshOpenGauge();
-    if (!this.trust) return;
-    const event: TrustEventInput = {
-      type: "trust.dispute",
-      payload: { kind, coverageType: record.coverageType, disputeId: record.id },
-      internal: { actor },
+  private toRecord(row: DisputeRow): DisputeRecord {
+    return {
+      id: row.id,
+      decisionId: row.decisionId,
+      policyId: row.policyId,
+      coverageType: row.coverageType,
+      status: row.status,
+      reason: row.reason,
+      bondReference: row.bondReference,
+      bondStatus: row.bondStatus,
+      openedBy: row.openedBy,
+      windowClosesAt: row.windowClosesAt,
+      resolutionNote: row.resolutionNote,
+      replacementDecisionId: row.replacementDecisionId,
+      reversal:
+        row.reversalAmount !== null && row.reversalStatus !== null
+          ? { amount: row.reversalAmount, status: row.reversalStatus }
+          : null,
+      createdAt: row.createdAt,
+      resolvedAt: row.resolvedAt,
     };
-    try {
-      await this.trust.publish(event);
-    } catch (err) {
-      this.logger.warn(`Dispute event ${kind} not published: ${(err as Error).message}`);
-    }
+  }
+
+  private assertUuid(id: string): void {
+    if (!UUID.test(id)) throw new BadRequestException(`Invalid dispute id ${id}`);
   }
 
   private async inTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.db.getClient();
+    const client = await this.db.pool.connect();
     try {
       await client.query("BEGIN");
       const result = await fn(client);
       await client.query("COMMIT");
       return result;
     } catch (err) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      await client.query("ROLLBACK");
       throw err;
     } finally {
       client.release();
     }
   }
 
-  private assertUuid(id: string): void {
-    if (!UUID.test(id)) throw new NotFoundException(`Unknown dispute ${id}`);
+  private async afterChange(record: DisputeRecord, event: string, actor: string): Promise<void> {
+    await this.refreshOpenGauge();
+    this.metrics.incDisputeEvent(event);
+    if (!this.trust) return;
+    const input: TrustEventInput = {
+      type: "dispute",
+      subject: record.decisionId,
+      actor,
+      payload: { disputeId: record.id, status: record.status },
+    };
+    await this.trust.record(input);
   }
-}
 
-function toRecord(row: DisputeRow): DisputeRecord {
-  const { reversalAmount, reversalStatus, ...dispute } = row;
-  return {
-    ...dispute,
-    reversal: reversalAmount === null ? null : { amount: reversalAmount, status: reversalStatus ?? "owed" },
-  };
+  private async refreshOpenGauge(): Promise<void> {
+    const row = (
+      await this.db.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM claim_disputes WHERE status IN ('open','under_review')`
+      )
+    ).rows[0];
+    this.metrics.setOpenDisputes(Number(row?.count ?? 0));
+  }
 }

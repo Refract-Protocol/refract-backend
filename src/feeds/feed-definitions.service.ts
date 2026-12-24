@@ -92,6 +92,23 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
     return [...this.cache.values()];
   }
 
+  /**
+   * Returns the latest version of every enabled feed in a single query.
+   *
+   * Intended for callers that need a consistent snapshot for one unit of work
+   * (e.g. a single oracle consensus tick) without relying on the in-process
+   * cache, so a definition change is picked up on the very next call.
+   */
+  async listEnabledFromDb(): Promise<FeedDefinitionRecord[]> {
+    const result = await this.db.query<FeedRow>(
+      `SELECT DISTINCT ON (feed_key)
+              feed_key, version, definition, previous_definition, change_type, changed_by, changed_at
+         FROM oracle_feed_definitions
+        ORDER BY feed_key, version DESC`,
+    );
+    return result.rows.map(toRecord).filter((record) => record.definition.enabled);
+  }
+
   /** Cached read for callers that don't need the authoritative row — see `fetchLatestFromDb` for that. */
   async getLatest(feedKey: string): Promise<FeedDefinitionRecord> {
     const record = this.cache.get(feedKey);
@@ -217,8 +234,15 @@ export class FeedDefinitionsService implements OnModuleInit, OnModuleDestroy {
       const records = await this.listLatest();
       this.cache = new Map(records.map((record) => [record.feedKey, record]));
     } catch (err) {
-      // Keep serving the last good snapshot; the next interval retries.
-      this.logger.warn(`Feed definition reload failed: ${(err as Error).message}`);
+      this.logger.warn(`Failed to refresh feed definitions: ${(err as Error).message}`);
+    }
+  }
+
+  private async invalidateActiveCache(): Promise<void> {
+    try {
+      await this.cacheService.del(ACTIVE_FEEDS_CACHE_KEY);
+    } catch (err) {
+      this.logger.warn(`Failed to invalidate active feed cache: ${(err as Error).message}`);
     }
   }
 }
@@ -230,7 +254,7 @@ interface FeedRow {
   previous_definition: FeedDefinition | null;
   change_type: "create" | "update";
   changed_by: string;
-  changed_at: Date;
+  changed_at: string;
 }
 
 function toRecord(row: FeedRow): FeedDefinitionRecord {
@@ -241,6 +265,6 @@ function toRecord(row: FeedRow): FeedDefinitionRecord {
     previousDefinition: row.previous_definition,
     changeType: row.change_type,
     changedBy: row.changed_by,
-    changedAt: row.changed_at.toISOString(),
+    changedAt: row.changed_at,
   };
 }

@@ -9,6 +9,7 @@
  *   node dist/oracle/bootstrap/bootstrap.cli.js --help
  */
 import { runBootstrapCli } from "../src/oracle/bootstrap/bootstrap.cli";
+import { CLI_EXIT_CODES } from "../src/common/cli-exit-codes";
 
 runBootstrapCli(process.argv.slice(2), {
   out: (line) => process.stdout.write(`${line}\n`),
@@ -17,6 +18,6 @@ runBootstrapCli(process.argv.slice(2), {
   (code) => process.exit(code),
   (error) => {
     process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
-    process.exit(2);
+    process.exit(CLI_EXIT_CODES.FAILURE);
   }
 );
