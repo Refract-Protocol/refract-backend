@@ -40,3 +40,7 @@ export function decodeSorobanError(error: unknown): SorobanErrorResponse {
   }
   return UNKNOWN_SOROBAN_ERROR;
 }
+
+export function extractSorobanErrorCode(error: unknown): string {
+  return decodeSorobanError(error).code;
+}

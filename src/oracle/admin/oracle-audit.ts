@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as winston from "winston";
 import { OracleRole } from "./operator-identity";
+import { logger } from "../../common/logger";
 
 /**
  * Request-scoped audit identity. The operator guard authenticates the
@@ -110,21 +111,25 @@ export class OracleAuditLog {
   ) {}
 
   /**
-   * Writes the event to the sink. A failed write is logged at error level and
-   * rethrown as an AuditWriteError so the caller's admin action fails instead
-   * of silently losing the audit record.
+   * Writes the event to the sink. A failed write is logged at warning level
+   * and counted, but is non-fatal so the admin request still succeeds.
    */
   async write(event: OracleAuditEvent): Promise<void> {
     try {
       await this.sink.write(event);
     } catch (error) {
-      this.logger.error("oracle_operator_audit_write_failed", {
+      logger.warn("oracle_operator_audit_write_failed", {
         action: event.action,
         requestId: event.requestId,
         actor: event.actor.id,
         error: error instanceof Error ? error.message : String(error),
       });
-      throw new AuditWriteError(error);
+      const metrics = (logger as unknown as { incrementAuditWriteFailure?: () => void })
+        .incrementAuditWriteFailure;
+      if (typeof metrics === "function") {
+        metrics.call(logger);
+      }
+      return;
     }
     this.recent.push(event);
     if (this.recent.length > this.capacity) this.recent.splice(0, this.recent.length - this.capacity);

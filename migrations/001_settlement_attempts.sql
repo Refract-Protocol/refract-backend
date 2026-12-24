@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS settlement_attempts (
   last_attempt_at   TIMESTAMPTZ,
   last_error        TEXT,
   last_error_class  settlement_error_class,
+  last_error_code   TEXT,
   pending_tx_hash   VARCHAR(64),
   dead_lettered     BOOLEAN         NOT NULL DEFAULT false,
   dead_lettered_at  TIMESTAMPTZ,

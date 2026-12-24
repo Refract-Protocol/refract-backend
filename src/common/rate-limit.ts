@@ -89,6 +89,11 @@ export function defaultKeyGenerator(req: Request): string {
 /**
  * Create an Express middleware enforcing the given rate-limit budget.
  * Buckets are tracked in-memory and keyed by the resolved identity.
+ *
+ * Only accepted requests are counted toward the caller's window: the
+ * counter is incremented once the downstream handler has accepted the
+ * request (i.e. it did not reject it with a 4xx/5xx response). Rejected
+ * requests (malformed, unauthorized, etc.) therefore do not burn quota.
  */
 export function rateLimit(options: RateLimitOptions) {
   const { max, windowMs, keyGenerator = defaultKeyGenerator, message } = options;
@@ -119,12 +124,26 @@ export function rateLimit(options: RateLimitOptions) {
       return;
     }
 
-    bucket.count += 1;
-
     const remaining = Math.max(0, max - bucket.count);
     res.setHeader('X-RateLimit-Limit', String(max));
     res.setHeader('X-RateLimit-Remaining', String(remaining));
     res.setHeader('X-RateLimit-Reset', String(Math.ceil(bucket.resetAt / 1000)));
+
+    // Defer counting until the request is accepted by downstream handlers.
+    // A request that is rejected (status >= 400) must not consume quota.
+    let counted = false;
+    const countAccepted = () => {
+      if (counted) {
+        return;
+      }
+      counted = true;
+      if (res.statusCode < 400) {
+        bucket.count += 1;
+      }
+    };
+
+    res.once('finish', countAccepted);
+    res.once('close', countAccepted);
 
     next();
   };
