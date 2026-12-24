@@ -283,15 +283,34 @@ let cachedConfig: LoadedOracleConfig | undefined;
  * Cached accessor over loadOracleConfig() for real-environment callers
  * (anything reading from process.env/disk, not a test passing its own
  * env/readFile). Reads and parses the file once per process; later callers
- * get the same parsed object instead of re-reading disk. No reload path —
- * a config change requires a restart, which matches how it's consumed today
- * (module init / startup, not per-request).
+ * get the same parsed object instead of re-reading disk.
  */
 export function getOracleConfig(): LoadedOracleConfig {
   if (!cachedConfig) {
     cachedConfig = loadOracleConfig();
   }
   return cachedConfig;
+}
+
+/**
+ * Operator-facing reload: clears the cache and re-runs loadOracleConfig() so
+ * config changes can be picked up without a restart. Validation errors from
+ * parseOracleConfig propagate; on failure the previous cache is restored so
+ * callers keep serving the last known-good config.
+ */
+export function reloadOracleConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  readFile?: (path: string) => string
+): LoadedOracleConfig {
+  const previous = cachedConfig;
+  cachedConfig = undefined;
+  try {
+    cachedConfig = loadOracleConfig(env, readFile);
+    return cachedConfig;
+  } catch (error) {
+    cachedConfig = previous;
+    throw error;
+  }
 }
 
 /** Test-only: clears the cache so the next getOracleConfig() call re-reads. */

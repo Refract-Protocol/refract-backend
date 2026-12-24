@@ -466,6 +466,9 @@ export class ClaimService {
   }
 
   getStats() {
+    // Counts are maintained incrementally as claims are processed; no claim
+    // rows are loaded or iterated here, so this stays O(1) regardless of
+    // claim volume. The response shape matches ClaimStatsResponseDto.
     return {
       activePolicies: this.policyService.listActive().length,
       processedClaims: this.processedCount,

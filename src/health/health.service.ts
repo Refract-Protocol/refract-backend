@@ -13,11 +13,16 @@ const APP_VERSION: string = require("../../package.json").version;
 
 const DB_CHECK_TTL_MS = 3_000;
 
+const DB_PROBE_TTL_MS = 5_000;
+const DB_PROBE_FAILURE_TTL_MS = 500;
+
 @Injectable()
 export class HealthService {
   private readonly logger = new Logger(HealthService.name);
   private dbCheckCache?: { value: boolean; expiresAt: number };
   private dbCheckInFlight?: Promise<boolean>;
+  private dbProbeCache: { result: boolean; expiresAt: number } | null = null;
+  private dbProbeInFlight: Promise<boolean> | null = null;
 
   constructor(
     @Optional() private readonly oracleTrust?: OracleTrustService,
@@ -32,7 +37,7 @@ export class HealthService {
     return { status: "ok", version: APP_VERSION };
   }
 
-  async getReadiness(): Promise<{
+  async getReadiness(forceRefresh = false): Promise<{
     ready: boolean;
     status: "ready" | "degraded" | "not_ready";
     /** Names the active operator pause(s) when the oracle is paused; null otherwise. */
@@ -49,9 +54,10 @@ export class HealthService {
     dependencies: { postgres: boolean; redis: boolean };
   }> {
     const feedReadiness = this.oracleTrust?.readiness();
-    const infrastructure = await this.getInfrastructureReadiness();
+    const infrastructure = await this.getInfrastructureReadiness(forceRefresh);
     const [postgres, redis] = await Promise.all([
-      this.checkDatabase(),
+this.checkDatabase(),
+      this.getPostgresAvailability(forceRefresh),
       this.cache ? this.cache.ping() : Promise.resolve(false),
     ]);
     const checks = {
@@ -77,7 +83,7 @@ export class HealthService {
     };
   }
 
-  async getInfrastructureReadiness(): Promise<{
+  async getInfrastructureReadiness(forceRefresh = false): Promise<{
     ready: boolean;
     checks: {
       rpcHealthy: boolean;
@@ -88,7 +94,7 @@ export class HealthService {
     const feedReadiness = this.oracleTrust?.readiness();
     const [rpcHealthy, evidenceStoreWritable] = await Promise.all([
       this.checkRpc(),
-      this.checkEvidenceStore(),
+      this.checkEvidenceStore(forceRefresh),
     ]);
     const checks = {
       rpcHealthy,
@@ -190,27 +196,73 @@ export class HealthService {
     }
   }
 
-  private async checkEvidenceStore(): Promise<boolean> {
+  private async getPostgresAvailability(forceRefresh = false): Promise<boolean> {
+    const db = this.database ?? this.dbService;
+    if (!db) return false;
+    return this.runCachedDbProbe(forceRefresh, () => Promise.resolve(db.isAvailable()));
+  }
+
+  private async checkEvidenceStore(forceRefresh = false): Promise<boolean> {
     if (!this.dbService?.isAvailable()) return false;
-    try {
-      await this.dbService.withClient(async (client) => {
-        await client.query("BEGIN");
-        try {
-          await client.query(
-            `INSERT INTO oracle_events (coverage_type, value, source, severity)
-             VALUES ('stablecoin_depeg', 0, 'readiness_probe', 'low')`,
-          );
-          await client.query("ROLLBACK");
-        } catch (error) {
-          await client.query("ROLLBACK");
-          throw error;
+    return this.runCachedDbProbe(forceRefresh, async () => {
+      try {
+        await this.dbService!.withClient(async (client) => {
+          await client.query("BEGIN");
+          try {
+            await client.query(
+              `INSERT INTO oracle_events (coverage_type, value, source, severity)
+               VALUES ('stablecoin_depeg', 0, 'readiness_probe', 'low')`,
+            );
+            await client.query("ROLLBACK");
+          } catch (error) {
+            await client.query("ROLLBACK");
+            throw error;
+          }
+        });
+        return true;
+      } catch (error) {
+        this.logger.warn(`Oracle evidence store readiness probe failed: ${errorMessage(error)}`);
+        return false;
+      }
+    });
+  }
+
+  /**
+   * Memoizes the database probe for a short window so frequent readiness
+   * probes do not hit the primary on every call. Successful results are
+   * cached for DB_PROBE_TTL_MS; failures only for DB_PROBE_FAILURE_TTL_MS so
+   * a failing probe surfaces promptly. Concurrent callers share one in-flight
+   * probe. Pass forceRefresh to bypass the cache.
+   */
+  private async runCachedDbProbe(
+    forceRefresh: boolean,
+    probe: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const now = Date.now();
+    if (!forceRefresh && this.dbProbeCache && now < this.dbProbeCache.expiresAt) {
+      return this.dbProbeCache.result;
+    }
+    if (!forceRefresh && this.dbProbeInFlight) {
+      return this.dbProbeInFlight;
+    }
+    const inFlight = probe()
+      .then((result) => {
+        const ttl = result ? DB_PROBE_TTL_MS : DB_PROBE_FAILURE_TTL_MS;
+        this.dbProbeCache = { result, expiresAt: Date.now() + ttl };
+        return result;
+      })
+      .catch((error) => {
+        this.logger.warn(`Database readiness probe failed: ${errorMessage(error)}`);
+        this.dbProbeCache = { result: false, expiresAt: Date.now() + DB_PROBE_FAILURE_TTL_MS };
+        return false;
+      })
+      .finally(() => {
+        if (this.dbProbeInFlight === inFlight) {
+          this.dbProbeInFlight = null;
         }
       });
-      return true;
-    } catch (error) {
-      this.logger.warn(`Oracle evidence store readiness probe failed: ${errorMessage(error)}`);
-      return false;
-    }
+    this.dbProbeInFlight = inFlight;
+    return inFlight;
   }
 }
 

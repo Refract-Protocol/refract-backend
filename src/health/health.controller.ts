@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, HttpStatus, Req, Res } from "@nestjs/common";
+import { Controller, Get, HttpCode, HttpStatus, Query, Req, Res } from "@nestjs/common";
 import { Request, Response } from "express";
 import { Public } from "../auth/public.decorator";
 import { HealthService } from "./health.service";
@@ -40,8 +40,13 @@ export class HealthController {
    */
   @Public()
   @Get("ready")
-  async getReadiness(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const result = await this.healthService.getReadiness();
+  async getReadiness(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Query("refresh") refresh?: string,
+  ) {
+    const forceRefresh = refresh === "true" || refresh === "1";
+    const result = await this.healthService.getReadiness({ forceRefresh });
     res.status(result.ready ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE);
     return respond(req, res, result);
   }
