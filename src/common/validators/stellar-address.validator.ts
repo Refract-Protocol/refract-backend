@@ -26,6 +26,10 @@ function validateStrKey(
     return false;
   }
 
+  if (value !== value.trim() || /\s/.test(value)) {
+    return false;
+  }
+
   const candidate = normalizeStrKey(value);
 
   if (candidate.length !== 56) {
@@ -46,6 +50,10 @@ function validateStrKey(
 function buildMessage(value: unknown, expected: string): string {
   if (typeof value !== 'string') {
     return `${expected} must be a string`;
+  }
+
+  if (value !== value.trim() || /\s/.test(value)) {
+    return `${expected} must not contain whitespace`;
   }
 
   if (normalizeStrKey(value).length !== 56) {

@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { EXIT_REMOTE_ERROR, EXIT_SUCCESS, EXIT_USAGE_ERROR } from "../../common/cli-exit-codes";
 import { BootstrapStore, InMemoryBootstrapStore, PgBootstrapStore } from "./bootstrap.store";
 import {
   CoinGeckoHistoryProvider,
@@ -127,7 +128,11 @@ export interface CliDeps {
   providers?: HistoryProviderRegistry;
 }
 
-/** Returns the process exit code: 0 all warm, 1 some source not warm, 2 usage error. */
+/**
+ * Returns the process exit code: EXIT_SUCCESS when at least one source is warm
+ * (or skipped as already warm), EXIT_REMOTE_ERROR when every source failed to
+ * produce a baseline, EXIT_USAGE_ERROR on invalid arguments.
+ */
 export async function runBootstrapCli(
   argv: string[],
   io: CliIo,
@@ -136,7 +141,7 @@ export async function runBootstrapCli(
 ): Promise<number> {
   if (argv.includes("--help") || argv.includes("-h")) {
     io.out(USAGE);
-    return 0;
+    return EXIT_SUCCESS;
   }
 
   let args: ParsedArgs;
@@ -145,7 +150,7 @@ export async function runBootstrapCli(
   } catch (error) {
     io.err(error instanceof Error ? error.message : String(error));
     io.err(USAGE);
-    return 2;
+    return EXIT_USAGE_ERROR;
   }
 
   let pool: Pool | undefined;
@@ -175,6 +180,9 @@ export async function runBootstrapCli(
       requestedBy: env.USER ? `cli:${env.USER}` : "cli",
     });
 
+    const failed = reports.filter((r) => r.status !== "warm" && !r.skipped);
+    const succeeded = reports.filter((r) => r.status === "warm" || r.skipped);
+
     if (args.json) {
       io.out(JSON.stringify(reports, null, 2));
     } else {
@@ -186,14 +194,24 @@ export async function runBootstrapCli(
             : (r.error ?? "");
         io.out(`${args.feedId}/${r.sourceId}: ${r.status} — ${detail}`);
       }
+      if (failed.length > 0) {
+        const failedIds = failed.map((r) => r.sourceId).join(", ");
+        if (succeeded.length === 0) {
+          io.err(`oracle-bootstrap: no baseline produced for ${args.feedId}; failed sources: ${failedIds}`);
+        } else {
+          io.err(`oracle-bootstrap: partial bootstrap for ${args.feedId}; failed sources: ${failedIds}`);
+        }
+      }
     }
-    return reports.every((r) => r.status === "warm") ? 0 : 1;
+
+    if (succeeded.length === 0) return EXIT_REMOTE_ERROR;
+    return EXIT_SUCCESS;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const sources = args.sources.map((s) => s.sourceId).join(", ");
     io.err(`oracle-bootstrap: failed to bootstrap ${args.feedId} from ${sources}: ${message}`);
     if (args.verbose && error instanceof Error && error.stack) io.err(error.stack);
-    return 1;
+    return EXIT_REMOTE_ERROR;
   } finally {
     await pool?.end();
   }
@@ -207,7 +225,7 @@ if (require.main === module) {
     (code) => process.exit(code),
     (error) => {
       process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
-      process.exit(2);
+      process.exit(EXIT_USAGE_ERROR);
     }
   );
 }
