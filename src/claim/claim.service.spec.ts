@@ -98,7 +98,7 @@ describe("ClaimService (consensus-gated settlement)", () => {
       triggerDetectedAt: 123,
     });
     expect(results[0].reason).toContain("sources=[coingecko,other]");
-    expect(await service.getStats()).toMatchObject({ processedClaims: 1, totalPayout: "5000000000" });
+    expect(service.getStats()).toMatchObject({ processedClaims: 1, totalPayout: "5000000000" });
   });
 
   it.each([

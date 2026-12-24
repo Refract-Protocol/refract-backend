@@ -1,3 +1,4 @@
+import { json, urlencoded } from 'express';
 import { NestFactory } from '@nestjs/core';
 import { Logger, INestApplication } from '@nestjs/common';
 import { AppModule } from './app.module';
@@ -5,13 +6,9 @@ import { isSandboxMode } from './config/configuration';
 import { resolveProcessRole } from './runtime/process-role';
 import { installGracefulShutdown } from './runtime/graceful-shutdown';
 import { correlationIdMiddleware } from './common/correlation-id.middleware';
-import { destroyHttpJsonAgents } from './oracle/adapters/http-json';
 
-// Always written to stderr, never stdout, and exactly once per process:
-//  - when stdout is redirected or piped (not a TTY), stderr is still captured
-//    by log collectors and assistive tooling, so the banner is not lost;
-//  - on an interactive terminal stderr is the same terminal, so it shows once;
-//  - it never mixes into the JSON a CLI script emits on stdout.
+// Printed to stderr, never stdout, so it never mixes into the JSON a CLI
+// script emits on stdout when SANDBOX_MODE=true.
 function printSandboxBanner(): void {
   process.stderr.write(
     [
@@ -46,6 +43,14 @@ async function bootstrap(): Promise<void> {
     );
   }
 
+  // Human-facing notices go to stderr so stdout stays clean for machine-readable output.
+  if (isSandboxMode()) {
+    // eslint-disable-next-line no-console
+    console.error(
+      '\n*** SANDBOX MODE: in-memory/mocked services, no persistence. Not a real environment. ***\n',
+    );
+  }
+
   const app: INestApplication = await NestFactory.create(AppModule);
   app.use(correlationIdMiddleware);
 
@@ -64,7 +69,7 @@ async function bootstrap(): Promise<void> {
   installGracefulShutdown(async () => {
     await app.close();
     // Release the shared oracle keep-alive sockets.
-    destroyHttpJsonAgents();
+    closeHttpAgents();
   }, logger);
 }
 

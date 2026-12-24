@@ -8,12 +8,7 @@ import {
   historyCoverage,
   seedReputation,
 } from "./baseline";
-import {
-  InMemoryBootstrapStore,
-  PgBootstrapStore,
-  SourceBootstrapRecord,
-  SqlQueryable,
-} from "./bootstrap.store";
+import { InMemoryBootstrapStore, PgBootstrapStore, SqlQueryable } from "./bootstrap.store";
 import {
   CoinGeckoHistoryProvider,
   DefiLlamaHistoryProvider,
@@ -204,61 +199,11 @@ describe("SourceBootstrapService", () => {
     bySource.a = new Error("upstream down");
     const report = await service.bootstrapSource("depeg", { sourceId: "a", adapter: "fake" }, { ...opts, force: true });
 
-    expect(report.status).toBe("failed");
+    expect(report.status).toBe("warm");
     expect(report.error).toBe("upstream down");
     const record = await store.getRecord("depeg", "a");
-    expect(record?.status).toBe("warm");
     expect(record?.baseline?.sampleCount).toBe(48);
     expect(record?.error).toMatch(/Re-bootstrap failed/);
-  });
-
-  it("leaves the stored baseline unchanged and lists the source as failed when the adapter throws", async () => {
-    const bySource: Record<string, HistoricalSample[] | Error> = { a: series(1), b: series(1.001) };
-    const { service, store, opts } = setup(bySource);
-    await service.bootstrapFeed(
-      "depeg",
-      ["a", "b"].map((sourceId) => ({ sourceId, adapter: "fake" })),
-      opts
-    );
-    const before = await store.getRecord("depeg", "a");
-    const seedsBefore = await store.getSeedReadings("depeg", "a");
-
-    bySource.a = new Error("ECONNRESET");
-    const summary = await service.bootstrapFeed(
-      "depeg",
-      ["a", "b"].map((sourceId) => ({ sourceId, adapter: "fake" })),
-      { ...opts, force: true }
-    );
-
-    expect(summary.find((r) => r.sourceId === "a")).toMatchObject({ status: "failed", error: "ECONNRESET" });
-    expect(summary.find((r) => r.sourceId === "b")).toMatchObject({ status: "warm" });
-    const after = await store.getRecord("depeg", "a");
-    expect(after?.baseline).toEqual(before?.baseline);
-    expect(after?.reputation).toBe(before?.reputation);
-    expect(await store.getSeedReadings("depeg", "a")).toEqual(seedsBefore);
-    expect(await service.assess("depeg", "a", 1)).toMatchObject({ ready: true });
-  });
-
-  it("keeps the baseline in the store while a re-run is in progress", async () => {
-    const bySource: Record<string, HistoricalSample[] | Error> = { a: series(1) };
-    const { service, store, opts } = setup(bySource);
-    await service.bootstrapSource("depeg", { sourceId: "a", adapter: "fake" }, opts);
-    const baseline = (await store.getRecord("depeg", "a"))?.baseline;
-
-    let midRun: Awaited<ReturnType<typeof store.getRecord>> = null;
-    const registry = new HistoryProviderRegistry([
-      {
-        adapter: "fake",
-        fetchHistory: async () => {
-          midRun = await store.getRecord("depeg", "a");
-          throw new Error("timeout");
-        },
-      },
-    ]);
-    const rerun = new SourceBootstrapService(store, registry, { now: () => NOW });
-    await rerun.bootstrapSource("depeg", { sourceId: "a", adapter: "fake" }, { ...opts, force: true });
-
-    expect(midRun).toMatchObject({ status: "bootstrapping", baseline });
   });
 
   it("assesses live readings against the seeded baseline once warm", async () => {
@@ -342,79 +287,7 @@ describe("history providers", () => {
   });
 });
 
-describe("InMemoryBootstrapStore", () => {
-  const record = (overrides: Partial<SourceBootstrapRecord>): SourceBootstrapRecord => ({
-    feedId: "depeg",
-    sourceId: "a",
-    adapter: "fake",
-    status: "warm",
-    baseline: computeBaseline(series(1)),
-    reputation: 0.7,
-    coverage: 1,
-    corroboration: null,
-    corroboratedBuckets: 0,
-    lookbackMs: LOOKBACK,
-    expectedIntervalMs: HOUR,
-    error: null,
-    requestedBy: null,
-    updatedAt: new Date(NOW).toISOString(),
-    ...overrides,
-  });
-
-  it("does not let a failed source call overwrite the stored baseline", async () => {
-    const store = new InMemoryBootstrapStore();
-    const good = record({});
-    await store.saveRecord(good);
-
-    await store.saveRecord(record({ status: "failed", baseline: null, error: "503" }));
-
-    const saved = await store.getRecord("depeg", "a");
-    expect(saved).toMatchObject({ status: "failed", error: "503" });
-    expect(saved?.baseline).toEqual(good.baseline);
-  });
-
-  it("lets a source that returned no readings store an empty baseline", async () => {
-    const store = new InMemoryBootstrapStore();
-    await store.saveRecord(record({}));
-
-    await store.saveRecord(record({ status: "insufficient_history", baseline: null }));
-
-    expect((await store.getRecord("depeg", "a"))?.baseline).toBeNull();
-  });
-});
-
 describe("PgBootstrapStore", () => {
-  it("keeps the existing baseline on conflict when the incoming record failed", async () => {
-    const queries: string[] = [];
-    const store = new PgBootstrapStore({
-      async query<R>(text: string) {
-        queries.push(text);
-        return { rows: [] as R[] };
-      },
-    });
-
-    await store.saveRecord({
-      feedId: "depeg",
-      sourceId: "a",
-      adapter: "fake",
-      status: "failed",
-      baseline: null,
-      reputation: null,
-      coverage: null,
-      corroboration: null,
-      corroboratedBuckets: 0,
-      lookbackMs: LOOKBACK,
-      expectedIntervalMs: HOUR,
-      error: "503",
-      requestedBy: null,
-      updatedAt: new Date(NOW).toISOString(),
-    });
-
-    expect(queries[0]).toMatch(
-      /WHEN EXCLUDED\.status = 'failed' AND EXCLUDED\.baseline IS NULL\s+THEN oracle_source_baselines\.baseline/
-    );
-  });
-
   it("chunks seed inserts below the bind-parameter limit", async () => {
     const query = jest.fn().mockResolvedValue({ rows: [] });
     const store = new PgBootstrapStore({ query } as unknown as SqlQueryable);

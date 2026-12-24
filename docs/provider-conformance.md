@@ -14,263 +14,28 @@ admission gate, so both use one definition of "compliant".
 
 ## Running the checks
 
-There is no packaged conformance CLI. `runConformance` is a library call, so
-you run it from a short script against your own adapter. Then run the replay
-scenarios and the feed config lint, which apply the same rules the backend
-enforces at startup and during consensus. Every command below runs offline,
-from the repo root, after `npm install`. None of them needs Postgres, Redis,
-or `SANDBOX_MODE`.
-
-### Running the checks locally
-
-**1. Adapter conformance (`runConformance`).** Save this as
-`conformance-check.local.ts` in the repo root and swap in your adapter and
-signature verifier:
+Implement the adapter contract:
 
 ```ts
 import { ProviderAdapter, runConformance } from "./src/oracle/source-conformance";
 
 const adapter: ProviderAdapter = {
   async fetch(coverageType) {
-    // Call your provider here, or return a canned fixture to run offline.
-    return { coverageType, value: 0.9998, timestamp: Date.now(), nonce: `n-${coverageType}`, signature: "..." };
+    // Return a submission for the coverage type, or reject with an Error.
+    return { coverageType, value: 0.9998, timestamp: Date.now(), nonce: "n-1", signature: "..." };
   },
 };
 
-runConformance("my-source", adapter, {
+const report = await runConformance("my-source", adapter, {
   coverageTypes: ["StablecoinDepeg"],
   verifySignature: (submission) => verifyWithYourKey(submission),
   now: Date.now(),
-}).then((report) => {
-  console.log(JSON.stringify(report, null, 2));
-  process.exitCode = report.passed ? 0 : 1;
 });
 ```
 
-```bash
-npx ts-node conformance-check.local.ts
-```
-
-A passing run exits `0` and prints a report with `"passed": true` at the top
-level and on every entry in `checks`:
-
-```json
-{
-  "reportVersion": 1,
-  "specVersion": "1.0.0",
-  "sourceId": "my-source",
-  "passed": true,
-  "checks": [
-    { "id": "adapter_timeout", "passed": true, "detail": "adapter responded in time" },
-    { "id": "schema", "passed": true, "detail": "submissions match the declared schema" },
-    { "id": "units_scale", "passed": true, "detail": "StablecoinDepeg: value scales to a safe integer" },
-    ...
-  ]
-}
-```
-
-A failing run exits `1`. Failures appear in the report itself: find the
-entries in `checks` with `"passed": false` and read their `detail`, which
-holds the first failure for that check. For example, a value with too many
-decimal places gives:
-
-```json
-{ "id": "units_scale", "passed": false,
-  "detail": "StablecoinDepeg: value 0.99981234567 has more precision than the on-chain scale; would be silently rounded" }
-```
-
-Go by `passed`, not by the wording of `detail`. A passing check's `detail`
-can describe the condition it checked for. For example, `replay` reports
-"nonce … was already used" even when it passed. The [Checks](#checks)
-table lists what each `id` enforces.
-
-**2. Replay scenarios.** These run recorded provider behaviour (outages,
-5xx responses, clock skew, malformed payloads, diverging values) through the
-consensus pipeline:
-
-```bash
-npx ts-node scripts/oracle-scenario.ts --list         # names of the bundled scenarios
-npx ts-node scripts/oracle-scenario.ts source-5xx     # run one scenario
-```
-
-Scenarios live in `test/oracle/replay/scenarios/`. A passing run exits `0`
-and prints the scenario's decisions as JSON on stdout, one per tick, each with
-`action`, `reason`, and a per-source `status` (`ok`, `http_5xx`, and so on).
-When a decision differs from the scenario's `expect` list, or the scenario
-name or fixture is bad, the script prints one line to stderr and exits `1`:
-
-```
-oracle-scenario failed: Scenario "baseline-pay" tick 120000: expected no_action, got pay (triggered)
-```
-
-The tick is the offset in milliseconds from the scenario start.
-
-**3. Feed config lint.** This checks the feed and quorum config that
-registers your source, using the backend's startup rules:
-
-```bash
-npx ts-node scripts/oracle-config-lint.ts --file docs/oracle-feeds.example.json --network testnet
-npx ts-node scripts/oracle-config-lint.ts --file path/to/your-feeds.json --network mainnet --strict
-```
-
-A passing run prints a summary line and `OK`:
-
-```
-Oracle feed config (file docs/oracle-feeds.example.json): 5 feed(s), 0 error(s), 1 warning(s)
-  warning: SINGLE_SOURCE [smart-contract-risk] Feed trusts one source with no corroboration
-OK
-```
-
-Each finding is printed as `error:` or `warning:` with a code and the feed id
-in brackets, followed by `FAILED`. Exit codes:
-
-| Exit code | Meaning |
-|---|---|
-| `0` | No errors. With `--strict`, no warnings either. |
-| `1` | Findings. Errors always fail; warnings fail only with `--strict`. |
-| `2` | Usage error, or the config file is missing or malformed. |
-
-## Running conformance checks locally
-
-Before you ask for consensus weight, run the same config, bootstrap and
-endpoint-health checks the backend runs, against your own feed config. You
-need Node and `npm install` in a checkout of this repo. You do not need
-Postgres: every command below runs without `DATABASE_URL`.
-
-### 1. Write a local feed config
-
-Start from the reference config and add your source to the feed it serves:
-
-```bash
-mkdir -p config
-cp docs/oracle-feeds.example.json config/oracle-feeds.local.json
-```
-
-Each source needs a unique `id`, an `adapter` the backend knows
-(`coingecko`, `defillama`, `horizon` or `mock`) and the adapter's `params`.
-Set `operator` to your organisation. The quorum rules count independent
-operators, so two sources run by the same operator are not independent.
-
-### 2. Lint the config
-
-`scripts/oracle-config-lint.ts` applies the rules the backend applies at
-startup:
-
-```bash
-npx ts-node scripts/oracle-config-lint.ts --file config/oracle-feeds.local.json --network testnet
-```
-
-Against the unmodified example config the output is:
-
-```
-Oracle feed config (file docs/oracle-feeds.example.json): 5 feed(s), 0 error(s), 1 warning(s)
-  warning: SINGLE_SOURCE [smart-contract-risk] Feed trusts one source with no corroboration
-OK
-```
-
-Add `--strict` to treat warnings as errors, the way CI does. With `--strict`
-the same config prints `FAILED` and exits `1`. Add `--json` for a
-machine-readable report. Exit codes: `0` clean, `1` findings, `2` usage error
-or unreadable config.
-
-### 3. Bootstrap your source's history
-
-`scripts/oracle-bootstrap.ts` backfills history for a new source, builds its
-baseline and checks it against the other sources of the same feed. Use
-`--dry-run` to keep everything in memory. Pass `--source` once per source,
-in the form `<sourceId>:<adapter>[:key=value,...]`, and include an existing
-source of the feed so yours is corroborated against it:
-
-```bash
-npx ts-node scripts/oracle-bootstrap.ts --feed stablecoin-depeg \
-  --source cg-usdc:coingecko:coinId=usd-coin \
-  --source cg-usdt:coingecko:coinId=tether \
-  --dry-run
-```
-
-The run fetches real history from the adapter's API. A passing run prints
-one `warm` line per source:
-
-```
-stablecoin-depeg/cg-usdc: warm — 720 samples, coverage 1, corroboration 1, reputation 0.8
-stablecoin-depeg/cg-usdt: warm — 719 samples, coverage 0.9986, corroboration 1, reputation 0.8
-```
-
-Sample counts and coverage vary with the lookback window. A source that is
-not `warm` has too few samples (`--min-samples`, default 24) or disagrees
-with its peers by more than `--tolerance-bps` (default 100). Run
-`npx ts-node scripts/oracle-bootstrap.ts --help` for every option.
-
-Without `DATABASE_URL` the script uses an in-memory store and prints
-`DATABASE_URL is not set; running as --dry-run`. It does not read
-`SANDBOX_MODE`.
-
-### 4. Check endpoint health against your local provider
-
-The backend tracks the health of each provider endpoint with
-`src/oracle/endpoints/endpoint-health.ts`. To point an adapter at a provider
-you run locally, set `ORACLE_ENDPOINTS_<ADAPTER>` to a comma-separated
-`label=url` list in priority order:
-
-```bash
-export ORACLE_ENDPOINTS_COINGECKO=local=http://127.0.0.1:4010/api/v3
-```
-
-Start the API with `SANDBOX_MODE=true` so it uses in-memory stores instead
-of Postgres:
-
-```bash
-SANDBOX_MODE=true npm run start:dev
-```
-
-`GET /api/v1/oracle/endpoints/health` then returns one entry per adapter. To
-print the registry's snapshot without starting the API:
-
-```bash
-npx ts-node --transpile-only -e '
-  const { ProviderEndpointRegistry } = require("./src/oracle/endpoints/provider-endpoint.registry");
-  console.log(JSON.stringify(new ProviderEndpointRegistry().snapshot(), null, 2));
-'
-```
-
-It prints one entry per adapter. The `coingecko` entry is:
-
-```json
-{
-  "adapter": "coingecko",
-  "active": "local",
-  "endpoints": [
-    {
-      "label": "local",
-      "url": "http://127.0.0.1:4010/api/v3",
-      "status": "degraded",
-      "consecutiveFailures": 0,
-      "consecutiveSuccesses": 0,
-      "latencyEwmaMs": null,
-      "successes": 0,
-      "failures": 0,
-      "lastError": null,
-      "lastSuccessAt": null,
-      "lastFailureAt": null,
-      "retryAt": null
-    }
-  ]
-}
-```
-
-A new endpoint starts as `degraded` and becomes `healthy` after
-`ORACLE_ENDPOINT_SUCCESS_THRESHOLD` (default 2) consecutive successful calls
-that are faster than `ORACLE_ENDPOINT_SLOW_MS` (default 2000). After
-`ORACLE_ENDPOINT_FAILURE_THRESHOLD` (default 3) consecutive failures it goes
-`down` for `ORACLE_ENDPOINT_COOLDOWN_MS` (default 30000), then `probing`. If
-your endpoint keeps going `down` or stays `degraded` from slow responses, fix
-that before you certify. Feeds fail over away from an endpoint in that state.
-
-### 5. Run the adapter checks
-
-Run `runConformance` against your adapter as shown in
-[Running the checks](#running-the-checks), then continue with the
-[conformance checklist](#conformance-checklist).
+The runner makes no network calls of its own. Requests go only to your
+adapter, so you can run it offline against fixtures by returning canned
+submissions.
 
 ## Checks
 
@@ -287,6 +52,41 @@ Run `runConformance` against your adapter as shown in
 
 A check passes only if it passes for every submission. The report lists the
 first failure detail for each failing check.
+
+## Testing against the sandbox
+
+You can exercise a provider without live credentials, a relayer key, Postgres
+or Redis. Two flags have similar names:
+
+| Flag | What it does |
+|---|---|
+| `ORACLE_SANDBOX_MODE=true` | Mounts the provider sandbox API at `/sandbox/oracle/*`. This is the one that receives your readings |
+| `SANDBOX_MODE=true` | Runs the rest of the backend on in-memory/mocked services, so it needs no Postgres or Redis |
+
+Set both to run the sandbox from a fresh clone:
+
+```bash
+SANDBOX_MODE=true ORACLE_SANDBOX_MODE=true STELLAR_NETWORK=testnet npm run dev
+```
+
+Then follow the [walkthrough](./oracle-provider-sandbox.md#walkthrough) to
+register a key, submit a signed reading and inspect the result. A decision
+needs three agreeing providers by default. To see one with a single key, add
+`ORACLE_SANDBOX_MIN_PROVIDERS=1`.
+
+The sandbox receives signed readings over HTTP. It does not call your
+`ProviderAdapter`, and it is not a source in
+`src/oracle/adapters/source-registry.ts`. Check the adapter itself with
+[`runConformance`](#running-the-checks).
+
+### Where the fixtures live
+
+| Path | Contents |
+|---|---|
+| `src/oracle/sandbox/oracle-sandbox.config.ts` | Feed names the sandbox accepts (`SANDBOX_FEEDS`) and the tolerance for each |
+| `src/oracle/sandbox/oracle-sandbox.service.spec.ts` | Example providers and signed readings, generated in `setup()`. The sandbox has no static fixture files |
+| `test/fixtures/oracle/` | Recorded provider data for the offline replay harness |
+| `test/oracle/replay/scenarios/` | Fault scenarios (outage, clock skew, malformed payload) replayed over that data. See the [replay README](../test/oracle/replay/README.md) |
 
 ## Sandbox sign-reading harness
 

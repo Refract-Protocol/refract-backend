@@ -125,36 +125,7 @@ describe("Oracle operator endpoints (HTTP)", () => {
       .set(bearer(viewer))
       .send({ reason: "nope" });
     expect(viewerPause.status).toBe(403);
-    expect(viewerPause.body).toMatchObject({
-      code: "OPERATOR_FORBIDDEN",
-      action: "feeds.pause",
-      message: expect.stringContaining('"feeds.pause" was rejected: operator role oracle:viewer is not permitted'),
-    });
     expect(audit().some((e) => e.reason === "missing_permission:feeds:pause" && e.actor.id === "vic")).toBe(true);
-  });
-
-  it("returns a structured error naming the action and reason when a control is rejected", async () => {
-    const res = await http()
-      .post("/api/v1/oracle/admin/feeds/no-such-feed/pause")
-      .set(bearer(operator))
-      .set("X-Request-Id", "pause-unknown-1")
-      .send({ reason: "incident drill" });
-    expect(res.status).toBe(404);
-    expect(res.body).toMatchObject({
-      statusCode: 404,
-      code: "CONTROL_TARGET_NOT_FOUND",
-      action: "feeds.pause",
-      message: 'Oracle control "feeds.pause" was rejected: Unknown feed "no-such-feed".',
-    });
-
-    // The rejected attempt is still audited, with the same reason as before.
-    expect(audit().find((e) => e.requestId === "pause-unknown-1")).toMatchObject({
-      action: "feeds.pause",
-      outcome: "failure",
-      statusCode: 404,
-      reason: 'Unknown feed "no-such-feed"',
-      actor: { id: "olga" },
-    });
   });
 
   it("lets operators pause and resume, propagating their identity into state and audit", async () => {
@@ -189,11 +160,6 @@ describe("Oracle operator endpoints (HTTP)", () => {
       .set(bearer(admin))
       .send({ minSources: 4 });
     expect(unsafe.status).toBe(422);
-    expect(unsafe.body).toMatchObject({
-      code: "CONTROL_VALIDATION_FAILED",
-      action: "quorum.update",
-      message: expect.stringContaining("Change rejected by oracle config validation"),
-    });
     expect(unsafe.body.issues.map((i: { code: string }) => i.code)).toContain("QUORUM_EXCEEDS_INDEPENDENT_SOURCES");
     expect(audit()[0]).toMatchObject({
       action: "quorum.update",

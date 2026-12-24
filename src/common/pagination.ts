@@ -3,45 +3,6 @@ import { Type } from "class-transformer";
 import { IsInt, IsOptional, IsString, Max, Min } from "class-validator";
 
 export const MAX_PAGE_LIMIT = 100;
-export const DEFAULT_PAGE_LIMIT = 20;
-
-/**
- * Normalizes a requested `limit`: missing/non-finite values fall back to
- * `fallback`, and the result is clamped to `[1, MAX_PAGE_LIMIT]`.
- */
-export function normalizeLimit(limit: unknown, fallback: number = DEFAULT_PAGE_LIMIT): number {
-  const base = Number.isFinite(fallback) && (fallback as number) > 0 ? Math.floor(fallback as number) : DEFAULT_PAGE_LIMIT;
-  const parsed = typeof limit === "number" ? limit : Number(limit);
-  if (limit === undefined || limit === null || !Number.isFinite(parsed)) {
-    return Math.min(Math.max(base, 1), MAX_PAGE_LIMIT);
-  }
-  return Math.min(Math.max(Math.floor(parsed), 1), MAX_PAGE_LIMIT);
-}
-
-/**
- * Normalizes a requested 1-based `page`: missing/non-finite values and any
- * value below 1 are coerced to 1.
- */
-export function normalizePage(page: unknown): number {
-  const parsed = typeof page === "number" ? page : Number(page);
-  if (page === undefined || page === null || !Number.isFinite(parsed)) return 1;
-  return Math.max(1, Math.floor(parsed));
-}
-
-/**
- * Converts a 1-based `page` and `limit` into a safe, non-negative offset.
- * Both inputs are normalized first, and the result is capped so it can
- * never overflow for very large page numbers.
- */
-export function pageToOffset(page: unknown, limit: unknown, fallbackLimit: number = DEFAULT_PAGE_LIMIT): number {
-  const safePage = normalizePage(page);
-  const safeLimit = normalizeLimit(limit, fallbackLimit);
-  const offset = (safePage - 1) * safeLimit;
-  if (!Number.isFinite(offset) || offset > Number.MAX_SAFE_INTEGER) {
-    return Number.MAX_SAFE_INTEGER;
-  }
-  return Math.max(0, offset);
-}
 
 /**
  * 1-based page number for a given offset/limit. No endpoint is offset-paged
@@ -51,9 +12,7 @@ export function pageToOffset(page: unknown, limit: unknown, fallbackLimit: numbe
  * `Math.floor(offset / limit)`, which yields page 0 for offset 0.
  */
 export function offsetToPageNumber(offset: number, limit: number): number {
-  const safeLimit = normalizeLimit(limit);
-  const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
-  return Math.floor(safeOffset / safeLimit) + 1;
+  return Math.floor(offset / limit) + 1;
 }
 
 /** `?limit=&cursor=` accepted by every paginated list endpoint. */
@@ -122,9 +81,7 @@ export function pageFromOffset(offset: number, limit: number): number {
   if (!Number.isFinite(offset) || !Number.isFinite(limit) || limit <= 0) {
     throw new BadRequestException({ error: "Invalid pagination offset/limit" });
   }
-  const safeLimit = normalizeLimit(limit);
-  const safeOffset = Math.max(0, Math.floor(offset));
-  return Math.floor(safeOffset / safeLimit) + 1;
+  return Math.floor(Math.max(0, offset) / limit) + 1;
 }
 
 /**
@@ -136,15 +93,13 @@ export function paginateOffset<T>(
   offset: number,
   limit: number
 ): { items: T[]; page: number; offset: number; limit: number; total: number } {
-  const safeLimit = normalizeLimit(limit);
-  const page = pageFromOffset(offset, safeLimit);
-  const rawStart = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
-  const start = Math.min(rawStart, Number.MAX_SAFE_INTEGER);
+  const page = pageFromOffset(offset, limit);
+  const start = Math.max(0, Math.floor(offset));
   return {
-    items: rows.slice(start, start + safeLimit),
+    items: rows.slice(start, start + limit),
     page,
     offset: start,
-    limit: safeLimit,
+    limit,
     total: rows.length,
   };
 }
@@ -161,7 +116,7 @@ export function paginateDesc<T>(
   query: PageQueryDto,
   defaultLimit: number
 ): Page<T> {
-  const limit = normalizeLimit(query.limit, defaultLimit);
+  const limit = query.limit ?? defaultLimit;
   const after = query.cursor !== undefined ? decodeCursor(query.cursor) : undefined;
 
   const sorted = [...rows].sort((a, b) => compareDesc(keyOf(a), keyOf(b)));

@@ -1,5 +1,6 @@
 import { ArgumentMetadata, BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
-import { isValidStellarAddress, normalizeStrKey } from '../validators/stellar-address.validator';
+import { StrKey } from '@stellar/stellar-sdk';
+import { normalizeStrKey } from '../validators/stellar-address.validator';
 
 /**
  * Validates a Stellar ed25519 public key (`G...`) path parameter before it
@@ -22,21 +23,13 @@ export class StellarAddressPipe implements PipeTransform<string, string> {
     // `@Param()`, where "address" remains the honest description.
     const field = metadata.data ?? 'address';
 
-    if (typeof value !== 'string') {
+    if (typeof value !== 'string' || value.length !== 56) {
       throw new BadRequestException(
         `${field} must be exactly 56 characters long (a Stellar public key, starting with G)`,
       );
     }
 
-    const trimmed = normalizeStrKey(value);
-
-    if (trimmed.length !== 56) {
-      throw new BadRequestException(
-        `${field} must be exactly 56 characters long (a Stellar public key, starting with G)`,
-      );
-    }
-
-    if (!isValidStellarAddress(trimmed)) {
+    if (!StrKey.isValidEd25519PublicKey(trimmed)) {
       throw new BadRequestException(
         `${field} is not a valid Stellar public key (bad version byte or checksum)`,
       );

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { DatabaseService } from "../db/database.service";
+import { SettlementErrorClass } from "./settlement-attempt";
 
 export type ClaimSettlementStatus = "pending" | "submitted" | "confirmed" | "failed";
 
@@ -22,6 +23,22 @@ export interface SettlementAttemptUpsert {
   errorHistory: unknown[];
 }
 
+/** One failed attempt to append; the attempt number itself is assigned in SQL. */
+export interface SettlementAttemptInput {
+  policyId: string;
+  holder: string;
+  error?: string;
+  errorClass?: SettlementErrorClass;
+  pendingTxHash?: string;
+  attemptedAt?: Date;
+}
+
+export interface SettlementAttemptResult {
+  policyId: string;
+  recorded: boolean;
+  error?: string;
+}
+
 const UNIQUE_VIOLATION = "23505";
 
 /**
@@ -39,6 +56,17 @@ export class ClaimSettlementReadError extends Error {
     );
     this.name = "ClaimSettlementReadError";
     Object.setPrototypeOf(this, ClaimSettlementReadError.prototype);
+  }
+}
+
+/** Raised before any write when an attempt number is not a 1-based integer. */
+export class InvalidAttemptNumberError extends Error {
+  readonly code = "INVALID_SETTLEMENT_ATTEMPT_NUMBER";
+
+  constructor(readonly policyId: string, readonly attemptCount: number) {
+    super(`Invalid settlement attempt number ${attemptCount} for policy ${policyId}: must be an integer >= 1`);
+    this.name = "InvalidAttemptNumberError";
+    Object.setPrototypeOf(this, InvalidAttemptNumberError.prototype);
   }
 }
 
@@ -91,9 +119,17 @@ export class ClaimSettlementRepository {
    * round trip instead of one UPSERT per policy. The attempt-counter-cap
    * decision (how many attempts a policy gets) is made by the caller before
    * this is invoked; this only writes whatever rows it is given.
+   *
+   * Attempt numbers are 1-based. If any is below 1 (or not an integer), throws
+   * InvalidAttemptNumberError and writes nothing.
    */
   async recordAttemptsBatch(attempts: SettlementAttemptUpsert[]): Promise<void> {
     if (attempts.length === 0) return;
+    for (const { policyId, attemptCount } of attempts) {
+      if (!Number.isInteger(attemptCount) || attemptCount < 1) {
+        throw new InvalidAttemptNumberError(policyId, attemptCount);
+      }
+    }
 
     const columns = ["policy_id", "holder", "attempt_count", "last_error", "last_error_class", "pending_tx_hash", "error_history"];
     const values: unknown[] = [];

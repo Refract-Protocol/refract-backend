@@ -78,8 +78,7 @@ const message = (error: unknown): string => (error instanceof Error ? error.mess
  * sources of the feed) to seed its corroboration rate.
  *
  * Runs are idempotent. Warm sources are skipped unless `force` is set, and a
- * forced re-run that fails keeps the previous warm baseline; the run's report
- * still lists that source as `failed` (or `insufficient_history`).
+ * forced re-run that fails keeps the previous warm baseline.
  */
 export class SourceBootstrapService {
   private readonly inFlight = new Set<string>();
@@ -134,13 +133,8 @@ export class SourceBootstrapService {
 
     try {
       for (const source of targets) {
-        // Carry the last known baseline through the run, so a crash or a failed
-        // fetch mid-run never leaves the pair with an empty baseline.
-        const prior = previous.get(source.sourceId) ?? null;
         await this.store.saveRecord(
-          prior?.baseline
-            ? { ...prior, status: "bootstrapping", updatedAt: new Date(this.now()).toISOString() }
-            : this.record(feedId, source, settings, { status: "bootstrapping" })
+          this.record(feedId, source, settings, { status: "bootstrapping" })
         );
       }
 
@@ -189,23 +183,15 @@ export class SourceBootstrapService {
           const error =
             result.error ??
             `Only ${result.samples?.length ?? 0} usable samples; at least ${settings.minSamples} required`;
-          // A source with a last known baseline keeps it (and stays usable for
-          // anomaly checks); the failure is recorded on the record and reported
-          // in the summary instead of erasing good history.
           const record =
-            prior?.baseline
-              ? {
-                  ...prior,
-                  status: "warm" as const,
-                  error: `Re-bootstrap ${status}: ${error}`,
-                  updatedAt: new Date(this.now()).toISOString(),
-                }
+            prior?.status === "warm"
+              ? { ...prior, error: `Re-bootstrap ${status}: ${error}`, updatedAt: new Date(this.now()).toISOString() }
               : this.record(feedId, source, settings, { status, error });
           await this.store.saveRecord(record);
           this.logger?.warn(`Bootstrap of ${feedId}/${source.sourceId} ${status}: ${error}`);
           reports.set(source.sourceId, {
             ...this.reportFrom(record, feedId, source.sourceId, false),
-            status,
+            status: record.status,
             error,
           });
           continue;

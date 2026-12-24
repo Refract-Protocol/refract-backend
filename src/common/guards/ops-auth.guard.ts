@@ -1,13 +1,6 @@
-import {
-  CanActivate,
-  ExecutionContext,
-  Injectable,
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from "@nestjs/common";
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { AppConfig } from "../../config/configuration";
-import { OPS_AUTH_ERROR_CODES, constantTimeEquals, extractOpsBearerToken } from "../admin-auth";
 
 /**
  * API-key scopes. `admin` keys carry full ops capability; `community` keys are
@@ -31,11 +24,8 @@ export const COMMUNITY_READ_PATHS: readonly string[] = [
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 /**
- * Bearer-token guard for ops endpoints. Requires OPS_API_TOKEN to be set and
- * fails closed with 503 `OPS_AUTH_NOT_CONFIGURED` otherwise. The header must be
- * exactly `Authorization: Bearer <token>` (see `extractOpsBearerToken`);
- * missing or malformed headers get 401 `OPS_AUTH_REQUIRED`, unknown tokens get
- * 401 `OPS_AUTH_INVALID`.
+ * Bearer-token guard for ops endpoints. Requires OPS_API_TOKEN to be set;
+ * rejects with 401 when missing or mismatched.
  *
  * Community-scoped keys (COMMUNITY_API_KEYS) are accepted only on read-only
  * endpoints and are hard-rejected on every write/admin route, so a community
@@ -48,26 +38,22 @@ export class OpsAuthGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const token = this.configService.get("adminApiKey", { infer: true });
     if (!token) {
-      throw new ServiceUnavailableException({
-        code: OPS_AUTH_ERROR_CODES.notConfigured,
-        error: "Ops API token not configured (OPS_API_TOKEN)",
-      });
+      throw new UnauthorizedException({ error: "Ops API token not configured (OPS_API_TOKEN)" });
     }
     const req = context.switchToHttp().getRequest<{
-      headers?: Record<string, string | string[] | undefined>;
+      headers: { authorization?: string };
       method?: string;
       path?: string;
       url?: string;
     }>();
-    const presented = extractOpsBearerToken(req.headers);
-    if (presented === null) {
-      throw new UnauthorizedException({
-        code: OPS_AUTH_ERROR_CODES.required,
-        error: "Missing or malformed ops bearer token; expected 'Authorization: Bearer <token>'",
-      });
+    const header = req.headers.authorization ?? "";
+    const match = /^Bearer\s+(.+)$/i.exec(header);
+    if (!match) {
+      throw new UnauthorizedException({ error: "Invalid or missing ops bearer token" });
     }
+    const presented = match[1];
 
-    if (constantTimeEquals(presented, token)) {
+    if (presented === token) {
       return true;
     }
 
@@ -77,10 +63,7 @@ export class OpsAuthGuard implements CanActivate {
       return true;
     }
 
-    throw new UnauthorizedException({
-      code: OPS_AUTH_ERROR_CODES.invalid,
-      error: "Invalid ops bearer token",
-    });
+    throw new UnauthorizedException({ error: "Invalid or missing ops bearer token" });
   }
 
   /**

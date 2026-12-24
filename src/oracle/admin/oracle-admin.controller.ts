@@ -62,7 +62,6 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   const result = schema.safeParse(body);
   if (!result.success) {
     throw new BadRequestException({
-      code: "INVALID_REQUEST_BODY",
       error: "Invalid request body",
       issues: result.error.issues.map((i) => `${i.path.join(".") || "(body)"}: ${i.message}`),
     });
@@ -70,26 +69,15 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   return result.data;
 }
 
-/**
- * Maps registry errors to HTTP with a machine-readable code. The audit
- * interceptor adds the action name and an operator-readable message.
- */
+/** Maps registry errors to HTTP. */
 function run<T>(fn: () => T): T {
   try {
     return fn();
   } catch (error) {
-    if (error instanceof ControlNotFoundError) {
-      throw new NotFoundException({ code: "CONTROL_TARGET_NOT_FOUND", error: error.message });
-    }
-    if (error instanceof ControlConflictError) {
-      throw new ConflictException({ code: "CONTROL_REVISION_CONFLICT", error: error.message });
-    }
+    if (error instanceof ControlNotFoundError) throw new NotFoundException({ error: error.message });
+    if (error instanceof ControlConflictError) throw new ConflictException({ error: error.message });
     if (error instanceof ControlValidationError) {
-      throw new UnprocessableEntityException({
-        code: "CONTROL_VALIDATION_FAILED",
-        error: error.message,
-        issues: error.issues,
-      });
+      throw new UnprocessableEntityException({ error: error.message, issues: error.issues });
     }
     throw error;
   }
@@ -139,11 +127,7 @@ export class OracleAdminController {
       [feed] = parseOracleConfig({ version: 1, feeds: [{ ...definition, id: definition.id ?? feedId }] }, "request body").feeds;
     } catch (error) {
       if (error instanceof OracleConfigParseError) {
-        throw new BadRequestException({
-          code: "INVALID_FEED_DEFINITION",
-          error: "Invalid feed definition",
-          issues: error.issues,
-        });
+        throw new BadRequestException({ error: "Invalid feed definition", issues: error.issues });
       }
       throw error;
     }
@@ -238,12 +222,7 @@ export class OracleAdminController {
   ) {
     const { force } = parse(bootstrapBody, body ?? {});
     const source = run(() => this.registry.getFeed(feedId)).definition.sources.find((s) => s.id === sourceId);
-    if (!source) {
-      throw new NotFoundException({
-        code: "CONTROL_TARGET_NOT_FOUND",
-        error: `Feed "${feedId}" has no source "${sourceId}"`,
-      });
-    }
+    if (!source) throw new NotFoundException({ error: `Feed "${feedId}" has no source "${sourceId}"` });
     return this.bootstrap.bootstrapSource(
       feedId,
       { sourceId, adapter: source.adapter, params: source.params },

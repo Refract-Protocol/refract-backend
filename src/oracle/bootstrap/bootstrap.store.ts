@@ -35,15 +35,6 @@ export interface SourceBootstrapRecord {
 export interface BootstrapStore {
   getRecord(feedId: string, sourceId: string): Promise<SourceBootstrapRecord | null>;
   listRecords(feedId?: string): Promise<SourceBootstrapRecord[]>;
-  /**
-   * Upserts the record for the pair.
-   *
-   * A `failed` record means the source call itself failed, not that the source
-   * returned no readings, so a `failed` record with a null baseline never
-   * replaces a stored baseline: the last known baseline is kept and only the
-   * status, error, and timestamps change. Only a successful call that returned
-   * too little data (`insufficient_history`) may store an empty baseline.
-   */
   saveRecord(record: SourceBootstrapRecord): Promise<void>;
   /** Replaces previously seeded history for the pair. Live readings are untouched. */
   replaceSeedReadings(feedId: string, sourceId: string, samples: HistoricalSample[]): Promise<void>;
@@ -69,10 +60,7 @@ export class InMemoryBootstrapStore implements BootstrapStore {
   }
 
   async saveRecord(record: SourceBootstrapRecord): Promise<void> {
-    const existing = this.records.get(key(record.feedId, record.sourceId));
-    const baseline =
-      record.status === "failed" && record.baseline === null ? existing?.baseline ?? null : record.baseline;
-    this.records.set(key(record.feedId, record.sourceId), { ...record, baseline });
+    this.records.set(key(record.feedId, record.sourceId), { ...record });
   }
 
   async replaceSeedReadings(feedId: string, sourceId: string, samples: HistoricalSample[]): Promise<void> {
@@ -165,12 +153,7 @@ export class PgBootstrapStore implements BootstrapStore {
        ON CONFLICT (feed_id, source_id) DO UPDATE SET
          adapter = EXCLUDED.adapter,
          status = EXCLUDED.status,
-         -- A failed source call must not erase the last known baseline (see BootstrapStore.saveRecord).
-         baseline = CASE
-           WHEN EXCLUDED.status = 'failed' AND EXCLUDED.baseline IS NULL
-             THEN oracle_source_baselines.baseline
-           ELSE EXCLUDED.baseline
-         END,
+         baseline = EXCLUDED.baseline,
          reputation = EXCLUDED.reputation,
          coverage = EXCLUDED.coverage,
          corroboration = EXCLUDED.corroboration,

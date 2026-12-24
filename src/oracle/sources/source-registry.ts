@@ -129,46 +129,6 @@ export function createSourceRegistry(
   return registry;
 }
 
-/** Environment variables `createSourceRegistry` reads; a change to any of them means a new registry. */
-export const SOURCE_REGISTRY_ENV_KEYS = [
-  "ORACLE_HTTP_TIMEOUT_MS",
-  "COINGECKO_BASE_URL",
-  "DEFILLAMA_BASE_URL",
-  "KRAKEN_ENABLED",
-  "KRAKEN_BASE_URL",
-  "TOKENTERMINAL_API_KEY",
-  "TOKENTERMINAL_BASE_URL",
-] as const;
-
-let sharedRegistry: { fingerprint: string; registry: SourceRegistry } | undefined;
-
-function configFingerprint(env: NodeJS.ProcessEnv): string {
-  return JSON.stringify(SOURCE_REGISTRY_ENV_KEYS.map((key) => env[key] ?? null));
-}
-
-/**
- * Process-wide source registry. Built once by {@link createSourceRegistry}
- * and reused on every oracle tick, so adapters and their HTTP clients are not
- * re-created per call.
- *
- * The cached instance is only reused while the configuration it was built
- * from is unchanged: if any of {@link SOURCE_REGISTRY_ENV_KEYS} differs (for
- * example after a config reload), a fresh registry is built and cached
- * instead.
- */
-export function getSourceRegistry(env: NodeJS.ProcessEnv = process.env): SourceRegistry {
-  const fingerprint = configFingerprint(env);
-  if (sharedRegistry?.fingerprint !== fingerprint) {
-    sharedRegistry = { fingerprint, registry: createSourceRegistry(env) };
-  }
-  return sharedRegistry.registry;
-}
-
-/** Drops the cached registry so the next {@link getSourceRegistry} call rebuilds it. */
-export function resetSourceRegistry(): void {
-  sharedRegistry = undefined;
-}
-
 export type CorroborationStatus =
   | "corroborated"
   | "single_source"

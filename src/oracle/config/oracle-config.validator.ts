@@ -17,50 +17,7 @@ export interface OracleConfigIssue {
   code: string;
   /** Feed id, or `feeds[i]` when the id is the problem, or `(config)`. */
   feed: string;
-  /** Position of the entry in the resolved `feeds` array; absent for config-wide issues. */
-  index?: number;
-  /** Config path of the failing field relative to the feed entry, e.g. `quorum.minSources` or `sources[1].adapter`. */
-  field: string;
   message: string;
-}
-
-/** Feed-entry field each issue code is about. Source-level issues override it with the source's index. */
-const FIELD_BY_CODE: Record<string, string> = {
-  NO_FEEDS: "feeds",
-  DUPLICATE_FEED_ID: "id",
-  UNKNOWN_COVERAGE_TYPE: "coverageType",
-  MISSING_TRUST_MODE: "trustMode",
-  UNKNOWN_TRUST_MODE: "trustMode",
-  DUPLICATE_SOURCE_ID: "sources.id",
-  UNKNOWN_ADAPTER: "sources.adapter",
-  MOCK_SOURCE_ON_MAINNET: "sources.adapter",
-  NO_ENABLED_SOURCES: "sources",
-  SHARED_OPERATOR: "sources.operator",
-  QUORUM_TOO_SMALL: "quorum.minSources",
-  QUORUM_EXCEEDS_INDEPENDENT_SOURCES: "quorum.minSources",
-  NO_QUORUM_HEADROOM: "quorum.minSources",
-  DEVIATION_OUT_OF_RANGE: "quorum.maxDeviationBps",
-  TRUST_MODE_QUORUM_CONFLICT: "trustMode",
-  SINGLE_SOURCE_ON_MAINNET: "trustMode",
-  SINGLE_SOURCE: "trustMode",
-  UNUSED_SOURCES: "trustMode",
-  QUORUM_MODE_WITHOUT_QUORUM: "quorum.minSources",
-  MINORITY_QUORUM: "quorum.minSources",
-  MISSING_SOURCE_WEIGHT: "sources.weight",
-  OPERATOR_CONTROLS_QUORUM: "sources.weight",
-  POLL_INTERVAL_TOO_SHORT: "pollIntervalMs",
-  FRESHNESS_SHORTER_THAN_POLL: "freshnessWindowMs",
-  FRESHNESS_WINDOW_TIGHT: "freshnessWindowMs",
-  PUBLISH_INTERVAL_NEGATIVE: "publish.minIntervalMs",
-  PUBLISH_INTERVAL_EXCEEDS_FRESHNESS: "publish.minIntervalMs",
-};
-
-/** Where an issue is, for operators: `feeds[2] feed "btc-usd", field quorum.minSources`. */
-export function describeIssueLocation(issue: OracleConfigIssue): string {
-  const entry = issue.index === undefined ? "" : `feeds[${issue.index}]`;
-  const name = issue.feed.startsWith("feeds[") || issue.feed === "(config)" ? "" : `feed "${issue.feed}"`;
-  const where = [entry, name].filter(Boolean).join(" ") || issue.feed;
-  return `${where}, field ${issue.field}`;
 }
 
 export interface OracleConfigReport {
@@ -127,7 +84,7 @@ export function validateOracleConfig(
 ): OracleConfigReport {
   const issues: OracleConfigIssue[] = [];
   const add = (severity: IssueSeverity, code: string, feed: string, message: string) =>
-    issues.push({ severity, code, feed, field: FIELD_BY_CODE[code] ?? code, message });
+    issues.push({ severity, code, feed, message });
 
   const knownAdapters = new Set(context.knownAdapters ?? KNOWN_ADAPTERS);
   const coverageTypes = new Set<string>(Object.values(CoverageTypeName));
@@ -141,17 +98,16 @@ export function validateOracleConfig(
   const seenFeedIds = new Set<string>();
   feeds.forEach((feed, index) => {
     const label = feed.id || `feeds[${index}]`;
-    const addFeed = (severity: IssueSeverity, code: string, message: string, field?: string) =>
-      issues.push({ severity, code, feed: label, index, field: field ?? FIELD_BY_CODE[code] ?? code, message });
     if (feed.id && seenFeedIds.has(feed.id)) {
-      addFeed("error", "DUPLICATE_FEED_ID", `Feed id "${feed.id}" is defined more than once`);
+      add("error", "DUPLICATE_FEED_ID", label, `Feed id "${feed.id}" is defined more than once`);
     }
     if (feed.id) seenFeedIds.add(feed.id);
 
     if (!coverageTypes.has(feed.coverageType)) {
-      addFeed(
+      add(
         "error",
         "UNKNOWN_COVERAGE_TYPE",
+        label,
         `coverageType "${feed.coverageType}" is not one of ${[...coverageTypes].join(", ")}`
       );
     }
@@ -159,15 +115,17 @@ export function validateOracleConfig(
     // ── Trust mode ────────────────────────────────────────────────────────
     let trustMode: TrustMode | undefined;
     if (feed.trustMode === undefined || feed.trustMode === "") {
-      addFeed(
+      add(
         "error",
         "MISSING_TRUST_MODE",
+        label,
         `No trustMode set on the feed or in defaults; choose one of ${TRUST_MODES.join(", ")}`
       );
     } else if (!(TRUST_MODES as readonly string[]).includes(feed.trustMode)) {
-      addFeed(
+      add(
         "error",
         "UNKNOWN_TRUST_MODE",
+        label,
         `trustMode "${feed.trustMode}" is not one of ${TRUST_MODES.join(", ")}`
       );
     } else {
@@ -176,35 +134,34 @@ export function validateOracleConfig(
 
     // ── Sources ───────────────────────────────────────────────────────────
     const seenSourceIds = new Set<string>();
-    feed.sources.forEach((source, sourceIndex) => {
-      const sourceField = (name: string) => `sources[${sourceIndex}].${name}`;
+    for (const source of feed.sources) {
       if (seenSourceIds.has(source.id)) {
-        addFeed("error", "DUPLICATE_SOURCE_ID", `Source id "${source.id}" appears more than once`, sourceField("id"));
+        add("error", "DUPLICATE_SOURCE_ID", label, `Source id "${source.id}" appears more than once`);
       }
       seenSourceIds.add(source.id);
 
       if (!knownAdapters.has(source.adapter)) {
-        addFeed(
+        add(
           "error",
           "UNKNOWN_ADAPTER",
-          `Source "${source.id}" uses adapter "${source.adapter}", which this build cannot poll (known: ${[...knownAdapters].join(", ")})`,
-          sourceField("adapter")
+          label,
+          `Source "${source.id}" uses adapter "${source.adapter}", which this build cannot poll (known: ${[...knownAdapters].join(", ")})`
         );
       }
       if (source.enabled && source.adapter === "mock" && mainnet && feed.settlesClaims) {
-        addFeed(
+        add(
           "error",
           "MOCK_SOURCE_ON_MAINNET",
-          `Source "${source.id}" returns synthetic data and cannot settle claims on mainnet`,
-          sourceField("adapter")
+          label,
+          `Source "${source.id}" returns synthetic data and cannot settle claims on mainnet`
         );
       }
-    });
+    }
 
     const enabled = feed.sources.filter((s) => s.enabled);
     const independent = independentSourceCount(feed);
     if (enabled.length === 0) {
-      addFeed("error", "NO_ENABLED_SOURCES", "Feed has no enabled sources");
+      add("error", "NO_ENABLED_SOURCES", label, "Feed has no enabled sources");
     }
 
     const operators = new Map<string, string[]>();
@@ -213,9 +170,10 @@ export function validateOracleConfig(
     }
     for (const [operator, ids] of operators) {
       if (ids.length > 1) {
-        addFeed(
+        add(
           "warning",
           "SHARED_OPERATOR",
+          label,
           `Sources ${ids.join(", ")} share operator "${operator}" and count as one independent source`
         );
       }
@@ -223,50 +181,56 @@ export function validateOracleConfig(
 
     // ── Quorum ────────────────────────────────────────────────────────────
     if (feed.minSources < 1) {
-      addFeed("error", "QUORUM_TOO_SMALL", `quorum.minSources must be at least 1 (got ${feed.minSources})`);
+      add("error", "QUORUM_TOO_SMALL", label, `quorum.minSources must be at least 1 (got ${feed.minSources})`);
     } else if (feed.minSources > independent && enabled.length > 0) {
-      addFeed(
+      add(
         "error",
         "QUORUM_EXCEEDS_INDEPENDENT_SOURCES",
+        label,
         `quorum.minSources is ${feed.minSources} but only ${independent} independent source(s) are enabled, so quorum can never be reached`
       );
     } else if (feed.minSources > 1 && feed.minSources === independent) {
-      addFeed(
+      add(
         "warning",
         "NO_QUORUM_HEADROOM",
+        label,
         `quorum.minSources equals the ${independent} independent sources; one source outage stalls the feed`
       );
     }
 
     if (feed.maxDeviationBps <= 0 || feed.maxDeviationBps > 10_000) {
-      addFeed(
+      add(
         "error",
         "DEVIATION_OUT_OF_RANGE",
+        label,
         `quorum.maxDeviationBps must be between 1 and 10000 (got ${feed.maxDeviationBps})`
       );
     }
 
     if (trustMode === "single_source") {
       if (feed.minSources > 1) {
-        addFeed(
+        add(
           "error",
           "TRUST_MODE_QUORUM_CONFLICT",
+          label,
           `trustMode single_source cannot satisfy quorum.minSources ${feed.minSources}`
         );
       }
       if (mainnet && feed.settlesClaims) {
-        addFeed(
+        add(
           "error",
           "SINGLE_SOURCE_ON_MAINNET",
+          label,
           "A single-source feed cannot settle claims on mainnet; use median_quorum or weighted_quorum with at least 2 independent sources"
         );
       } else if (feed.settlesClaims) {
-        addFeed("warning", "SINGLE_SOURCE", "Feed trusts one source with no corroboration");
+        add("warning", "SINGLE_SOURCE", label, "Feed trusts one source with no corroboration");
       }
       if (enabled.length > 1) {
-        addFeed(
+        add(
           "warning",
           "UNUSED_SOURCES",
+          label,
           `trustMode single_source uses only the first of ${enabled.length} enabled sources`
         );
       }
@@ -274,15 +238,17 @@ export function validateOracleConfig(
 
     if (trustMode === "median_quorum" || trustMode === "weighted_quorum") {
       if (feed.minSources < 2) {
-        addFeed(
+        add(
           "error",
           "QUORUM_MODE_WITHOUT_QUORUM",
+          label,
           `trustMode ${trustMode} needs quorum.minSources of at least 2 (got ${feed.minSources})`
         );
       } else if (feed.minSources * 2 <= independent) {
-        addFeed(
+        add(
           "warning",
           "MINORITY_QUORUM",
+          label,
           `quorum.minSources ${feed.minSources} is not a majority of ${independent} independent sources; two disjoint groups could each reach quorum`
         );
       }
@@ -291,9 +257,10 @@ export function validateOracleConfig(
     if (trustMode === "weighted_quorum") {
       const weights = enabled.map((s) => s.weight);
       if (weights.some((w) => w === undefined || !(w > 0))) {
-        addFeed(
+        add(
           "error",
           "MISSING_SOURCE_WEIGHT",
+          label,
           "trustMode weighted_quorum needs a positive weight on every enabled source"
         );
       } else {
@@ -304,9 +271,10 @@ export function validateOracleConfig(
         }
         for (const [operator, weight] of byOperator) {
           if (weight / total > 0.5) {
-            addFeed(
+            add(
               "error",
               "OPERATOR_CONTROLS_QUORUM",
+              label,
               `Operator "${operator}" holds ${Math.round((weight / total) * 100)}% of the weight and can decide the reading alone`
             );
           }
@@ -316,31 +284,35 @@ export function validateOracleConfig(
 
     // ── Timing ────────────────────────────────────────────────────────────
     if (feed.pollIntervalMs < MIN_POLL_INTERVAL_MS) {
-      addFeed(
+      add(
         "error",
         "POLL_INTERVAL_TOO_SHORT",
+        label,
         `pollIntervalMs must be at least ${MIN_POLL_INTERVAL_MS} (got ${feed.pollIntervalMs})`
       );
     }
     if (feed.freshnessWindowMs < feed.pollIntervalMs) {
-      addFeed(
+      add(
         "error",
         "FRESHNESS_SHORTER_THAN_POLL",
+        label,
         `freshnessWindowMs (${feed.freshnessWindowMs}) is shorter than pollIntervalMs (${feed.pollIntervalMs}); every reading would be stale before the next poll`
       );
     } else if (feed.freshnessWindowMs < feed.pollIntervalMs * 2) {
-      addFeed(
+      add(
         "warning",
         "FRESHNESS_WINDOW_TIGHT",
+        label,
         `freshnessWindowMs (${feed.freshnessWindowMs}) is under two poll intervals; one slow or missed poll makes the feed stale`
       );
     }
     if (feed.publishMinIntervalMs < 0) {
-      addFeed("error", "PUBLISH_INTERVAL_NEGATIVE", "publish.minIntervalMs cannot be negative");
+      add("error", "PUBLISH_INTERVAL_NEGATIVE", label, "publish.minIntervalMs cannot be negative");
     } else if (feed.publishMinIntervalMs > feed.freshnessWindowMs && feed.publishMode === "on_change") {
-      addFeed(
+      add(
         "warning",
         "PUBLISH_INTERVAL_EXCEEDS_FRESHNESS",
+        label,
         `publish.minIntervalMs (${feed.publishMinIntervalMs}) exceeds freshnessWindowMs (${feed.freshnessWindowMs}); the on-chain reading can age past the freshness window between publishes`
       );
     }
@@ -358,7 +330,7 @@ export function formatReport(report: OracleConfigReport, origin: string): string
     `Oracle feed config (${origin}): ${report.feedCount} feed(s), ${report.errors.length} error(s), ${report.warnings.length} warning(s)`,
   ];
   for (const issue of [...report.errors, ...report.warnings]) {
-    lines.push(`  ${issue.severity}: ${issue.code} [${describeIssueLocation(issue)}] ${issue.message}`);
+    lines.push(`  ${issue.severity}: ${issue.code} [${issue.feed}] ${issue.message}`);
   }
   return lines.join("\n");
 }

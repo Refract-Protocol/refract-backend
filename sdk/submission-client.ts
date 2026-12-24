@@ -10,11 +10,7 @@ import { canonicalizeSubmission, OBSERVATION_RULES } from "../src/oracle/submiss
  * Usage:
  *
  * ```ts
- * import {
- *   RefractSubmissionClient,
- *   SubmissionRejectedError,
- *   type SubmissionResponse,
- * } from "./submission-client";
+ * import { RefractSubmissionClient, SubmissionRejectedError } from "./submission-client";
  *
  * const client = new RefractSubmissionClient({
  *   baseUrl: "https://api.refract.example",
@@ -27,7 +23,7 @@ import { canonicalizeSubmission, OBSERVATION_RULES } from "../src/oracle/submiss
  *
  * // Sign and POST:
  * try {
- *   const result: SubmissionResponse = await client.submit({
+ *   const result = await client.submit({
  *     coverageType: "StablecoinDepeg",
  *     value: "0.9998",
  *     observedAt: new Date(),
@@ -82,11 +78,6 @@ export interface ReadingInput {
   nonce?: string;
 }
 
-/**
- * Signed request body POSTed to `/api/v1/oracle/submissions`, as returned by
- * {@link RefractSubmissionClient.sign}. Field names are the wire (snake_case)
- * names the backend verifies.
- */
 export interface SignedSubmission {
   provider_id: string;
   coverage_type: string;
@@ -95,26 +86,6 @@ export interface SignedSubmission {
   observed_at: string;
   nonce: string;
   signature: string;
-}
-
-/** Submission request body. Alias of {@link SignedSubmission}. */
-export type SubmissionRequest = SignedSubmission;
-
-/**
- * Parsed body of a successful (2xx) submission, as resolved by
- * {@link RefractSubmissionClient.submit}.
- */
-export interface SubmissionResponse {
-  /** Always `true` on success; rejections throw {@link SubmissionRejectedError}. */
-  accepted: true;
-  /** Provider id the backend matched the signature against. */
-  providerId: string;
-  /** Coverage type the reading was recorded under. */
-  coverageType: CoverageTypeName;
-  /** Observation time as an ISO 8601 string. */
-  observedAt: string;
-  /** Nonce recorded for replay protection. */
-  nonce: string;
 }
 
 export class SubmissionRejectedError extends Error {
@@ -194,7 +165,7 @@ export class RefractSubmissionClient {
   }
 
   /** Signs and POSTs one reading. Throws SubmissionRejectedError on any non-2xx response. */
-  async submit(reading: ReadingInput): Promise<SubmissionResponse> {
+  async submit(reading: ReadingInput): Promise<unknown> {
     const response = await fetch(`${this.options.baseUrl}/api/v1/oracle/submissions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -210,6 +181,6 @@ export class RefractSubmissionClient {
         body?.error ?? body?.message ?? `Submission failed with HTTP ${response.status}`,
       );
     }
-    return body as SubmissionResponse;
+    return body;
   }
 }
