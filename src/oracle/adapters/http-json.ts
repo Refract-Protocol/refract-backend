@@ -2,8 +2,6 @@ import { createHash } from "crypto";
 import { Agent as HttpAgent } from "http";
 import { Agent as HttpsAgent } from "https";
 import axios, { AxiosInstance } from "axios";
-import { Agent as HttpAgent } from "http";
-import { Agent as HttpsAgent } from "https";
 import { ObservationEvidence } from "./source-adapter";
 
 const EXCERPT_CHARS = 512;
@@ -15,6 +13,11 @@ const httpAgent = new HttpAgent({ keepAlive: true });
 const httpsAgent = new HttpsAgent({ keepAlive: true });
 
 const sharedHttpClient: AxiosInstance = axios.create({ httpAgent, httpsAgent });
+
+/** Returns the process-wide pooled client used by all oracle adapters. */
+export function getSharedHttpClient(): AxiosInstance {
+  return sharedHttpClient;
+}
 
 /** Closes the pooled keep-alive sockets on process shutdown. */
 export function destroyHttpJsonAgents(): void {
@@ -73,7 +76,7 @@ export async function getJsonWithEvidence<T>(
 ): Promise<JsonResponse<T>> {
   const res = await http
     .get<string>(url, {
-      params,
+      params: params ? { ...params } : undefined,
       timeout: timeoutMs,
       responseType: "text",
       transformResponse: (body: unknown) => body,
