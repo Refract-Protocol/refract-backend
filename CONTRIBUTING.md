@@ -52,12 +52,29 @@ services.
    runs such as `npm run test:unit` or `npm run test:contracts` alone).
 4. Open a pull request describing what you changed and why.
 
-## Consumer-driven contract tests
+## Contract consumer tests
 
 The trust-facing payloads produced by `refract-backend` (consensus decisions,
 provenance attestations, trust-status responses, and the encoded on-chain reading) are
 pinned by consumer-driven contracts. The **consumer owns the expectation** and the
 **producer verifies it** in CI.
+
+`npm test` runs `test:unit` and then `test:contracts` (the `test:contracts` script in
+`package.json`), so contract consumer tests are part of the default suite. You can run
+them alone with `npm run test:contracts`.
+
+### Consumer test directories
+
+- `test/contracts/consumers/refract-frontend/` — the frontend's expectations for
+  decision records, provenance, and trust-status responses.
+- `test/contracts/consumers/refract-contracts/` — the contracts repo's expectations for
+  the encoded on-chain reading.
+
+Update the relevant directory when the consumer's expectations change (for example, a
+new required field or a changed response shape), and bump the contract `version` field
+in the same change. Producers should not edit a consumer's contract to make their own
+build pass. See `docs/provider-conformance.md` for the provider conformance rules that
+these contracts enforce.
 
 ### Where contracts live
 
