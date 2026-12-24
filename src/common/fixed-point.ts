@@ -105,19 +105,21 @@ export function formatFixed(value: bigint, decimals = FIXED_POINT_DECIMALS): str
 
 /**
  * Parses a decimal string (e.g. "123.4567891") into a 1e7 fixed-point
- * BigInt, truncating beyond 7 decimal places.
+ * BigInt. Values with more than 7 decimal places are rejected rather
+ * than silently truncated.
  *
- * Rejects malformed input, non-finite values (NaN, Infinity, -Infinity),
- * empty strings and negative amounts with a typed `ValidationError`.
+* Rejects non-string, empty, malformed, non-finite (NaN, Infinity,
+ * -Infinity), negative and over-precision input with a typed
+ * `ValidationError`.
  */
 export function parseFixed(value: string): bigint {
-  if (typeof value === "number" && !Number.isFinite(value)) {
+if (typeof value === "number" && !Number.isFinite(value)) {
     throw new ValidationError(`parseFixed: non-finite value "${String(value)}"`, {
       value: String(value),
     });
   }
   if (typeof value !== "string") {
-    throw new ValidationError(`parseFixed: expected decimal string, got ${typeof value}`, {
+    throw new ValidationError(`parseFixed: expected a decimal string, got ${typeof value}`, {
       value: String(value),
     });
   }
@@ -132,8 +134,25 @@ export function parseFixed(value: string): bigint {
       value: String(value),
     });
   }
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    throw new ValidationError(`parseFixed: empty decimal string "${value}"`, {
+      value,
+    });
+  }
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    throw new ValidationError(`parseFixed: invalid decimal string "${value}"`, {
+      value,
+    });
+  }
   const [wholePart, fractionPart = ""] = trimmed.split(".");
-  const paddedFraction = fractionPart.padEnd(FIXED_POINT_DECIMALS, "0").slice(0, FIXED_POINT_DECIMALS);
+  if (fractionPart.length > FIXED_POINT_DECIMALS) {
+    throw new ValidationError(
+      `parseFixed: "${value}" has ${fractionPart.length} decimal places, exceeding the maximum of ${FIXED_POINT_DECIMALS}`,
+      { value, fractionDigits: fractionPart.length, maxFractionDigits: FIXED_POINT_DECIMALS },
+    );
+  }
+  const paddedFraction = fractionPart.padEnd(FIXED_POINT_DECIMALS, "0");
   return BigInt(wholePart) * FIXED_POINT_ONE + BigInt(paddedFraction || "0");
 }
 

@@ -2,7 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { BASE_FEE, Contract, Keypair, TransactionBuilder, nativeToScVal, rpc } from "@stellar/stellar-sdk";
-import { decodeSorobanError } from "../common/soroban-error";
+import { classifySorobanError, decodeSorobanError } from "../common/soroban-error";
 import { AppConfig } from "../config/configuration";
 import { pollForConfirmation } from "../stellar/soroban-confirmation.util";
 import { ClaimSettlementReadError } from "./claim-settlement.repository";
@@ -115,10 +115,21 @@ export class ClaimSettlementService {
 
       const sendResult = await this.server.sendTransaction(preparedTx);
       if (sendResult.status === "ERROR" || sendResult.status === "TRY_AGAIN_LATER" || sendResult.status === "FAILED") {
+        const decoded = decodeSorobanError(
+          (sendResult as { errorResult?: unknown }).errorResult ?? sendResult
+        );
+        const classification = classifySorobanError(
+          (sendResult as { errorResult?: unknown }).errorResult ?? sendResult
+        );
+        // Permanent Soroban failures (contract trap, invalid auth, argument/arity
+        // errors, unknown/invalid policy, HostError) will never succeed on retry:
+        // mark the attempt terminal so the caller dead-letters instead of retrying.
+        const permanent = classification === "permanent";
         return {
           settled: false,
           txHash: sendResult.hash,
-          ...decodeSorobanError((sendResult as { errorResult?: unknown }).errorResult ?? sendResult),
+          ...decoded,
+          ...(permanent ? { terminal: true } : {}),
         };
       }
 
@@ -139,11 +150,17 @@ export class ClaimSettlementService {
           error: "Could not read settlement state. Please retry later or contact support.",
         };
       }
-      this.logger.error(`Soroban settlement failed for policy ${policyId}`, message);
+      const classification = classifySorobanError(err);
+      const permanent = classification === "permanent";
+      this.logger.error(
+        `Soroban settlement failed for policy ${policyId} (${classification})`,
+        message
+      );
       return {
         settled: false,
         code: "SOROBAN_REQUEST_FAILED",
         error: "The Soroban request failed. Please retry later or contact support.",
+        ...(permanent ? { terminal: true } : {}),
       };
     }
   }
