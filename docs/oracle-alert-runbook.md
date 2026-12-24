@@ -139,18 +139,6 @@ identifiers. Raw source URLs and flight numbers are never used as labels.
   the `Oracle feed stale` and `Oracle feed divergent` alerts never fire. Register
   the monitor in the module and call `observe()` on each evaluation cycle.
 - **Monitor metrics not exported:** `OracleFeedMonitor` calls
-  `setOracleReadingAge` and `setOracleSourceDispersion` on `MetricsService`, but
-  neither method exists in this snapshot. The gauges
-  `oracle_reading_age_seconds` and `oracle_source_dispersion` are therefore not
-  exported. Do not grep for them.
-- **Metrics that do not exist:** `oracle_source_failures_total`,
-  `oracle_source_request_duration_seconds`, `oracle_quorum_failures_total`, and
-  `oracle_breaker_state` are not defined anywhere in `src/`. No check that relies
-  on them will show data.
-- **Reconciler not wired:** `OracleChainReconciler` is not registered in any Nest
-  module, so the reconciliation and drift alerts above do not fire in this snapshot.
-- **Pause control:** No operator pause endpoint exists yet. The threat model
-  lists an operator pause for payout-triggering values as an open P1 item.
-- **Breaker reset:** No circuit breaker is wired in this snapshot, so there is
-  no breaker state to reset.
-- **Quorum:** No quorum check exists, so no quorum alert is emitted.
+  `setOracleRead
+
+/* … truncated 981 chars — edit only what you need near the top … */

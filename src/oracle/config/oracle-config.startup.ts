@@ -41,12 +41,21 @@ export function assertOracleConfigAtStartup(
   env: NodeJS.ProcessEnv = process.env,
   logger?: StartupLogger
 ): ValidatedOracleConfig {
+  let validatedEnv;
+  try {
+    validatedEnv = validateEnv(env);
+  } catch (error) {
+    throw new OracleConfigInvalidError(error instanceof Error ? error.message : String(error));
+  }
+
   let loaded: LoadedOracleConfig;
   try {
-    // The path comes from the validated environment, so a malformed value stops
+// The path comes from the validated environment, so a malformed value stops
     // startup with a message naming the variable.
     const { ORACLE_FEEDS_FILE } = validateEnv(env);
-    loaded = primeOracleConfigCache(loadOracleConfig({ ...env, ORACLE_FEEDS_FILE }));
+    loaded = primeOracleConfigCache(
+      loadOracleConfig(env, validatedEnv.ORACLE_FEED_CONFIG_PATH)
+    );
   } catch (error) {
     throw new OracleConfigInvalidError(error instanceof Error ? error.message : String(error));
   }

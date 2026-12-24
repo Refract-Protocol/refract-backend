@@ -191,6 +191,7 @@ export class RefractSubmissionClient {
         body?.code,
         body?.error ?? body?.message ?? `Submission failed with HTTP ${response.status}`,
         errorBody,
+        body,
       );
     }
     return response.json().catch(() => undefined);
