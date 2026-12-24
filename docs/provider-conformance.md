@@ -37,6 +37,148 @@ The runner makes no network calls of its own. Requests go only to your
 adapter, so you can run it offline against fixtures by returning canned
 submissions.
 
+## Running conformance checks locally
+
+Before you ask for consensus weight, run the same config, bootstrap and
+endpoint-health checks the backend runs, against your own feed config. You
+need Node and `npm install` in a checkout of this repo. You do not need
+Postgres: every command below runs without `DATABASE_URL`.
+
+### 1. Write a local feed config
+
+Start from the reference config and add your source to the feed it serves:
+
+```bash
+mkdir -p config
+cp docs/oracle-feeds.example.json config/oracle-feeds.local.json
+```
+
+Each source needs a unique `id`, an `adapter` the backend knows
+(`coingecko`, `defillama`, `horizon` or `mock`) and the adapter's `params`.
+Set `operator` to your organisation. The quorum rules count independent
+operators, so two sources run by the same operator are not independent.
+
+### 2. Lint the config
+
+`scripts/oracle-config-lint.ts` applies the rules the backend applies at
+startup:
+
+```bash
+npx ts-node scripts/oracle-config-lint.ts --file config/oracle-feeds.local.json --network testnet
+```
+
+Against the unmodified example config the output is:
+
+```
+Oracle feed config (file docs/oracle-feeds.example.json): 5 feed(s), 0 error(s), 1 warning(s)
+  warning: SINGLE_SOURCE [smart-contract-risk] Feed trusts one source with no corroboration
+OK
+```
+
+Add `--strict` to treat warnings as errors, the way CI does. With `--strict`
+the same config prints `FAILED` and exits `1`. Add `--json` for a
+machine-readable report. Exit codes: `0` clean, `1` findings, `2` usage error
+or unreadable config.
+
+### 3. Bootstrap your source's history
+
+`scripts/oracle-bootstrap.ts` backfills history for a new source, builds its
+baseline and checks it against the other sources of the same feed. Use
+`--dry-run` to keep everything in memory. Pass `--source` once per source,
+in the form `<sourceId>:<adapter>[:key=value,...]`, and include an existing
+source of the feed so yours is corroborated against it:
+
+```bash
+npx ts-node scripts/oracle-bootstrap.ts --feed stablecoin-depeg \
+  --source cg-usdc:coingecko:coinId=usd-coin \
+  --source cg-usdt:coingecko:coinId=tether \
+  --dry-run
+```
+
+The run fetches real history from the adapter's API. A passing run prints
+one `warm` line per source:
+
+```
+stablecoin-depeg/cg-usdc: warm — 720 samples, coverage 1, corroboration 1, reputation 0.8
+stablecoin-depeg/cg-usdt: warm — 719 samples, coverage 0.9986, corroboration 1, reputation 0.8
+```
+
+Sample counts and coverage vary with the lookback window. A source that is
+not `warm` has too few samples (`--min-samples`, default 24) or disagrees
+with its peers by more than `--tolerance-bps` (default 100). Run
+`npx ts-node scripts/oracle-bootstrap.ts --help` for every option.
+
+Without `DATABASE_URL` the script uses an in-memory store and prints
+`DATABASE_URL is not set; running as --dry-run`. It does not read
+`SANDBOX_MODE`.
+
+### 4. Check endpoint health against your local provider
+
+The backend tracks the health of each provider endpoint with
+`src/oracle/endpoints/endpoint-health.ts`. To point an adapter at a provider
+you run locally, set `ORACLE_ENDPOINTS_<ADAPTER>` to a comma-separated
+`label=url` list in priority order:
+
+```bash
+export ORACLE_ENDPOINTS_COINGECKO=local=http://127.0.0.1:4010/api/v3
+```
+
+Start the API with `SANDBOX_MODE=true` so it uses in-memory stores instead
+of Postgres:
+
+```bash
+SANDBOX_MODE=true npm run start:dev
+```
+
+`GET /api/v1/oracle/endpoints/health` then returns one entry per adapter. To
+print the registry's snapshot without starting the API:
+
+```bash
+npx ts-node --transpile-only -e '
+  const { ProviderEndpointRegistry } = require("./src/oracle/endpoints/provider-endpoint.registry");
+  console.log(JSON.stringify(new ProviderEndpointRegistry().snapshot(), null, 2));
+'
+```
+
+It prints one entry per adapter. The `coingecko` entry is:
+
+```json
+{
+  "adapter": "coingecko",
+  "active": "local",
+  "endpoints": [
+    {
+      "label": "local",
+      "url": "http://127.0.0.1:4010/api/v3",
+      "status": "degraded",
+      "consecutiveFailures": 0,
+      "consecutiveSuccesses": 0,
+      "latencyEwmaMs": null,
+      "successes": 0,
+      "failures": 0,
+      "lastError": null,
+      "lastSuccessAt": null,
+      "lastFailureAt": null,
+      "retryAt": null
+    }
+  ]
+}
+```
+
+A new endpoint starts as `degraded` and becomes `healthy` after
+`ORACLE_ENDPOINT_SUCCESS_THRESHOLD` (default 2) consecutive successful calls
+that are faster than `ORACLE_ENDPOINT_SLOW_MS` (default 2000). After
+`ORACLE_ENDPOINT_FAILURE_THRESHOLD` (default 3) consecutive failures it goes
+`down` for `ORACLE_ENDPOINT_COOLDOWN_MS` (default 30000), then `probing`. If
+your endpoint keeps going `down` or stays `degraded` from slow responses, fix
+that before you certify. Feeds fail over away from an endpoint in that state.
+
+### 5. Run the adapter checks
+
+Run `runConformance` against your adapter as shown in
+[Running the checks](#running-the-checks), then continue with the
+[conformance checklist](#conformance-checklist).
+
 ## Checks
 
 | id                    | What it enforces                                                              |

@@ -10,21 +10,47 @@ import { Pool } from "pg";
 import { MutationAction, OperatorControls } from "../src/oracle/operator-controls";
 import { CliUsageError, EXIT_REMOTE_ERROR, EXIT_USAGE_ERROR } from "../src/common/cli-exit-codes";
 
-const USAGE = `Usage: operator-cli <command> [args] [flags]
+interface CommandHelp {
+  usage: string;
+  description: string;
+}
 
-Read-only:
-  feeds                         List feeds with pause state and health
-  readings <feed> [--limit N]   Recent readings grouped by source
-  decisions [--limit N]         Recent claim decisions with evidence links
-  audit [--limit N]             Recent operator actions
+/** Subcommands in display order. The help text is generated from this table. */
+const COMMAND_GROUPS: { title: string; commands: CommandHelp[] }[] = [
+  {
+    title: "Read-only:",
+    commands: [
+      { usage: "feeds", description: "List feeds with pause state and health" },
+      { usage: "readings <feed> [--limit N]", description: "Recent readings grouped by source" },
+      { usage: "decisions [--limit N]", description: "Recent claim decisions with evidence links" },
+      { usage: "audit [--limit N]", description: "Recent operator actions" },
+    ],
+  },
+  {
+    title: "Mutating (require --reason; operator from --operator or OPERATOR_ID):",
+    commands: [
+      { usage: "pause <feed>", description: "Pause a feed (requires --yes)" },
+      { usage: "resume <feed>", description: "Resume a feed" },
+      { usage: "quarantine <source>", description: "Quarantine a source (requires --yes)" },
+      { usage: "unquarantine <source>", description: "Release a source" },
+    ],
+  },
+];
 
-Mutating (require --reason; operator from --operator or OPERATOR_ID):
-  pause <feed>                  Pause a feed            (requires --yes)
-  resume <feed>                 Resume a feed
-  quarantine <source>           Quarantine a source     (requires --yes)
-  unquarantine <source>         Release a source
+const FLAGS = ["--reason <text>", "--operator <id>", "--dry-run", "--yes", "--limit <n>", "--json", "--help"];
 
-Flags: --reason <text>  --operator <id>  --dry-run  --yes  --limit <n>  --json  --help`;
+/** Renders the help text: one `<usage>  <description>` line per subcommand, one line per flag. */
+export function formatUsage(): string {
+  const width = Math.max(...COMMAND_GROUPS.flatMap((g) => g.commands).map((c) => c.usage.length)) + 2;
+  const row = (c: CommandHelp) => `  ${c.usage.padEnd(width)}${c.description}`;
+  const sections = [
+    ...COMMAND_GROUPS.map((g) => [g.title, ...g.commands.map(row)].join("\n")),
+    ["Flags:", ...FLAGS.map((f) => `  ${f}`)].join("\n"),
+  ];
+  return ["Usage: operator-cli <command> [args] [flags]", ...sections].join("\n\n");
+}
+
+const USAGE = formatUsage();
 
 const MUTATIONS: Record<string, { action: MutationAction; destructive: boolean }> = {
   pause: { action: "pause_feed", destructive: true },
