@@ -2,6 +2,8 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { PolicyService } from "../policy/policy.service";
 import { ClaimService } from "./claim.service";
+import { SettlementAttempt, SettlementAttemptState } from "./settlement-attempt";
+import { logger as sharedLogger } from "../common/logger";
 
 /**
  * Scheduled reconciliation job that detects and reports four specific
@@ -176,6 +178,52 @@ export class ReconciliationService {
           `holder=${claim.holder} has no matching policy in store — ` +
           `policy was likely removed without proper deactivation`
         );
+      }
+    }
+  }
+
+  // ─── Settlement attempt reconciliation ────────────────────────────────────
+
+  /**
+   * Reconcile a batch of settlement attempts against the on-chain outcome.
+   *
+   * Only attempts whose on-chain outcome is *conclusive* are marked as
+   * reconciled.  When the lookup returns no result (or throws), the attempt
+   * is left in its existing pending/unresolved state so the next
+   * reconciliation pass retries it, and the attempt ID is logged.
+   */
+  async reconcileSettlementAttempts(
+    attempts: SettlementAttempt[],
+    lookupOutcome: (attempt: SettlementAttempt) => Promise<boolean | null | undefined>
+  ): Promise<void> {
+    for (const attempt of attempts) {
+      if (attempt.state !== SettlementAttemptState.PENDING) {
+        continue;
+      }
+
+      let outcome: boolean | null | undefined;
+      try {
+        outcome = await lookupOutcome(attempt);
+      } catch (err) {
+        outcome = undefined;
+        this.logger.warn(
+          `RECONCILIATION [inconclusive-settlement]: attempt ${attempt.id} lookup threw — ` +
+          `leaving attempt pending for retry: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+
+      if (outcome === null || outcome === undefined) {
+        sharedLogger.warn(
+          `RECONCILIATION [inconclusive-settlement]: attempt ${attempt.id} ` +
+          `on-chain outcome could not be determined — leaving attempt pending for retry`
+        );
+        continue;
+      }
+
+      if (outcome) {
+        attempt.state = SettlementAttemptState.RECONCILED;
+      } else {
+        attempt.state = SettlementAttemptState.FAILED;
       }
     }
   }
