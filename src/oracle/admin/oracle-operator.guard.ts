@@ -2,15 +2,11 @@ import {
   CallHandler,
   CanActivate,
   ExecutionContext,
-  ForbiddenException,
   HttpException,
-  HttpStatus,
   Inject,
   Injectable,
   NestInterceptor,
-  ServiceUnavailableException,
   SetMetadata,
-  UnauthorizedException,
   applyDecorators,
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
@@ -18,6 +14,7 @@ import { Request, Response } from "express";
 import { randomUUID } from "node:crypto";
 import { Observable, catchError, tap, throwError } from "rxjs";
 import { FixedWindowLimiter, OperatorRateLimits } from "./actor-rate-limiter";
+import { oracleAdminRejection, withAction } from "./oracle-admin-errors";
 import { AuditContext, OracleAuditEvent, OracleAuditLog, runWithAuditContext } from "./oracle-audit";
 import {
   OperatorAuthError,
@@ -133,22 +130,33 @@ export class OracleOperatorGuard implements CanActivate {
     const permission = this.reflector.get<OraclePermission | undefined>(PERMISSION_KEY, context.getHandler());
     const action = this.reflector.get<string | undefined>(ACTION_KEY, context.getHandler()) ?? "unknown";
 
-    const deny = (status: number, reason: string, error: HttpException): never => {
-      this.audit.write({ ...baseEvent(req, res, action), statusCode: status, outcome: "denied", reason });
-      throw error;
+    // `auditReason` goes to the audit log only; `clientReason` is what the
+    // caller sees, so authentication failures stay generic.
+    const deny = (
+      status: number,
+      auditReason: string,
+      code: string,
+      clientReason: string,
+      extra?: { retryAfter?: number }
+    ): never => {
+      this.audit.write({
+        ...baseEvent(req, res, action),
+        statusCode: status,
+        outcome: "denied",
+        reason: auditReason,
+      });
+      throw oracleAdminRejection(status, code, action, clientReason, extra);
     };
 
     if (!permission) {
-      deny(403, "route_without_permission", new ForbiddenException({ error: "Operator route is not configured" }));
+      deny(403, "route_without_permission", "OPERATOR_ROUTE_NOT_CONFIGURED", "Operator route is not configured");
     }
     if (!this.authenticator.configured) {
       deny(
         503,
         "operator_auth_not_configured",
-        new ServiceUnavailableException({
-          code: "OPERATOR_AUTH_NOT_CONFIGURED",
-          error: "Operator authentication is not configured (ORACLE_OPERATOR_KEYS).",
-        })
+        "OPERATOR_AUTH_NOT_CONFIGURED",
+        "Operator authentication is not configured (ORACLE_OPERATOR_KEYS)"
       );
     }
 
@@ -157,7 +165,9 @@ export class OracleOperatorGuard implements CanActivate {
     const lockout = this.limiter.peek(failureKey, this.limits.authFailures);
     if (!lockout.allowed) {
       res.setHeader("Retry-After", String(lockout.retryAfterSeconds));
-      deny(429, "auth_failure_lockout", new HttpException({ error: "Too many failed authentication attempts" }, 429));
+      deny(429, "auth_failure_lockout", "OPERATOR_AUTH_LOCKED_OUT", "Too many failed authentication attempts", {
+        retryAfter: lockout.retryAfterSeconds,
+      });
     }
 
     let identity: OperatorIdentity;
@@ -169,7 +179,8 @@ export class OracleOperatorGuard implements CanActivate {
       return deny(
         401,
         `${error.reason}${error.keyId ? `:${error.keyId}` : ""}`,
-        new UnauthorizedException({ code: "OPERATOR_AUTH_REQUIRED", error: "A valid operator API key is required." })
+        "OPERATOR_AUTH_REQUIRED",
+        "A valid operator API key is required"
       );
     }
     req.oracleOperator = identity;
@@ -178,10 +189,8 @@ export class OracleOperatorGuard implements CanActivate {
       deny(
         403,
         `missing_permission:${permission}`,
-        new ForbiddenException({
-          code: "OPERATOR_FORBIDDEN",
-          error: `Role ${identity.role} lacks permission ${permission}.`,
-        })
+        "OPERATOR_FORBIDDEN",
+        `operator role ${identity.role} is not permitted to perform it (needs ${permission})`
       );
     }
 
@@ -194,10 +203,9 @@ export class OracleOperatorGuard implements CanActivate {
       deny(
         429,
         `rate_limited:${bucket}`,
-        new HttpException(
-          { error: "Operator rate limit exceeded", retryAfter: decision.retryAfterSeconds },
-          HttpStatus.TOO_MANY_REQUESTS
-        )
+        "OPERATOR_RATE_LIMITED",
+        "Operator rate limit exceeded",
+        { retryAfter: decision.retryAfterSeconds }
       );
     }
 
@@ -251,7 +259,7 @@ export class OracleAuditInterceptor implements NestInterceptor {
             catchError((error: unknown) => {
               const status = error instanceof HttpException ? error.getStatus() : 500;
               write(status, "failure", failureReason(error));
-              return throwError(() => error);
+              return throwError(() => withAction(error, action));
             })
           )
           .subscribe(subscriber)

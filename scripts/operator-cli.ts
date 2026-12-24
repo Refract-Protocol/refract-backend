@@ -7,7 +7,7 @@
  * Mutating commands go through OperatorControls (single transaction + audit row).
  */
 import { Pool } from "pg";
-import { MutationAction, OperatorControls } from "../src/oracle/operator-controls";
+import { MutationAction, OperatorControls, describeMutation } from "../src/oracle/operator-controls";
 import { CliUsageError, EXIT_REMOTE_ERROR, EXIT_USAGE_ERROR } from "../src/common/cli-exit-codes";
 
 interface CommandHelp {
@@ -177,6 +177,24 @@ export function parseArgs(argv: string[]): ParsedArgs {
   return { command, positional, flags };
 }
 
+/**
+ * Refuses a high-impact mutation that was not confirmed with --yes. The
+ * message names the action and its target so the operator can see exactly
+ * what they would be confirming before re-running.
+ */
+export function requireConfirmation(
+  command: string,
+  target: string,
+  flags: ParsedArgs["flags"]
+): void {
+  const mutation = MUTATIONS[command];
+  if (!mutation?.destructive || flags["dry-run"] === true || flags.yes === true) return;
+  throw new CliUsageError(
+    `${describeMutation(mutation.action, target)} is high-impact and was not applied. ` +
+      `Re-run with --yes to confirm, or --dry-run to preview.`
+  );
+}
+
 function limitOf(flags: ParsedArgs["flags"]): number {
   if (flags.limit === undefined) return 20;
   const n = Number(flags.limit);
@@ -255,13 +273,11 @@ async function main(): Promise<void> {
         console.table(audit);
       }
     } else if (MUTATIONS[command]) {
-      const { action, destructive } = MUTATIONS[command];
+      const { action } = MUTATIONS[command];
       const target = positional[0];
       if (!target) throw new CliUsageError(`${command} requires a target`);
       const dryRun = flags["dry-run"] === true;
-      if (destructive && !dryRun && flags.yes !== true) {
-        throw new CliUsageError(`${command} is high-impact: re-run with --yes to confirm, or --dry-run to preview`);
-      }
+      requireConfirmation(command, target, flags);
       const res = await ops.mutate({
         action,
         target,

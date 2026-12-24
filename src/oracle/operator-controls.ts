@@ -11,6 +11,20 @@ export type FeedType = (typeof FEED_TYPES)[number];
 
 export type MutationAction = "pause_feed" | "resume_feed" | "quarantine_source" | "unquarantine_source";
 
+/** Human-readable label and target kind for each control-plane action, for prompts and logs. */
+export const MUTATION_ACTIONS: Record<MutationAction, { label: string; targetKind: "feed" | "source" }> = {
+  pause_feed: { label: "Pause feed", targetKind: "feed" },
+  resume_feed: { label: "Resume feed", targetKind: "feed" },
+  quarantine_source: { label: "Quarantine source", targetKind: "source" },
+  unquarantine_source: { label: "Release source from quarantine", targetKind: "source" },
+};
+
+/** One-line description of an action against a target, e.g. `Pause feed "market_crash" (pause_feed)`. */
+export function describeMutation(action: MutationAction, target: string): string {
+  const { label } = MUTATION_ACTIONS[action];
+  return `${label} "${target}" (${action})`;
+}
+
 export interface MutationRequest {
   action: MutationAction;
   target: string;

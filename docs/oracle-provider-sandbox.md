@@ -12,6 +12,13 @@ nothing is published on-chain.
 ORACLE_SANDBOX_MODE=true STELLAR_NETWORK=testnet npm run start
 ```
 
+To try it on a fresh clone without Postgres, Redis or an RPC endpoint, add
+the contributor mode as well (see the note at the end of this page):
+
+```bash
+SANDBOX_MODE=true ORACLE_SANDBOX_MODE=true STELLAR_NETWORK=testnet npm run start
+```
+
 Startup fails in either of these cases:
 
 - `ORACLE_RELAYER_SECRET` or `ORACLE_RELAYER_SECRET_ID` is set. A sandbox
@@ -101,8 +108,8 @@ The script prints these to stderr and exits with status `1`:
 ### What gets signed
 
 You need this section only if you are writing your own client in another
-language. The script signs the UTF-8 bytes of these messages, lines joined by
-`\n`, and base64-encodes the signature:
+language. Signatures are plain ed25519 signatures, base64-encoded, over the
+UTF-8 bytes of these messages, with lines joined by `\n`:
 
 ```
 refract-oracle-reading:v1
@@ -126,22 +133,64 @@ sandbox
 - `nonce` is 8–128 characters from `[A-Za-z0-9_-]`, never reused by the same provider.
 
 The second line is the deployment domain. A signature made for the sandbox
+therefore never verifies on a production deployment. The server checks
+readings with `verifyReadingSignature("sandbox", …)` in
+`src/oracle/sandbox/provider-submission.ts` and registrations against
+`registrationMessage(…)` in `src/oracle/sandbox/oracle-sandbox.service.ts`.
+
+The second line is the deployment domain. A signature made for the sandbox
 therefore never verifies on a production deployment. The reference
 implementations are `signReading` and `canonicalReadingMessage` in
 `src/oracle/sandbox/provider-submission.ts`, and `registrationMessage` in
 `src/oracle/sandbox/oracle-sandbox.service.ts`.
 
+The sandbox does not use TEE attestation. The hardware attestation checks
+in `src/oracle/attestation/attestation-verifier.ts` (Nitro / SGX quotes,
+attestation tiers) belong to the production reading path and are not part of
+signing a sandbox reading. A sandbox submission carries only the fields
+above plus `signature`.
+
+### The signing script
+
+`scripts/sandbox-sign-reading.ts` builds and signs both payloads and prints
+one line of JSON, ready to pipe into `curl`. It has no flags: it reads the
+key from the environment and takes positional arguments only.
+
+```
+PROVIDER_SECRET=S... npx ts-node scripts/sandbox-sign-reading.ts register [<name>]
+PROVIDER_SECRET=S... npx ts-node scripts/sandbox-sign-reading.ts reading <feed> <value>
+```
+
+| Input | Meaning |
+|---|---|
+| `PROVIDER_SECRET` (env, required) | The provider's Stellar secret key (`S…`). The script derives `providerId` from it. |
+| `register [<name>]` | Signs the registration message. `name` defaults to `sandbox provider`. Prints `{ providerId, name, signature }`. |
+| `reading <feed> <value>` | Signs a reading with `signReading("sandbox", …)`. `value` is passed through as the decimal string you type. Prints `{ feed, value, observedAt, nonce, providerId, signature }`. |
+
+For a reading the script fills in two fields itself:
+
+- `observedAt` is the current time (`new Date().toISOString()`), so submit
+  the output straight away. A reading older than `ORACLE_SANDBOX_WINDOW_MS`
+  is rejected as `stale`.
+- `nonce` is 24 random hex characters, new on every run. Re-sending the same
+  output is rejected as `replayed_nonce`; run the script again instead.
+
+If `PROVIDER_SECRET` is missing, the command is unknown, or `reading` is
+missing `<feed>` or `<value>`, the script prints a usage line to stderr and
+exits `1`. It does not check the feed name or value format; the server does
+that and answers with `invalid_shape` or `unknown_feed`.
+
 ## Walkthrough
 
 ```bash
 export PROVIDER_SECRET=S...   # a throwaway testnet key
-API=http://localhost:4001
+API=http://localhost:4001     # PORT from your .env (the server defaults to 3000)
 
 # 1. Register (the signature proves you own the key)
 npx ts-node scripts/sandbox-sign-reading.ts register "Acme Feeds" |
   curl -s -XPOST $API/sandbox/oracle/providers -H 'content-type: application/json' -d @-
 
-# 2. Submit a reading
+# 2. Submit a reading (signed with a fresh observedAt and nonce on every run)
 npx ts-node scripts/sandbox-sign-reading.ts reading StablecoinDepeg 0.9998 |
   curl -s -XPOST $API/sandbox/oracle/readings -H 'content-type: application/json' -d @-
 
@@ -150,6 +199,11 @@ curl -s $API/sandbox/oracle/feeds/StablecoinDepeg
 curl -s "$API/sandbox/oracle/decisions?feed=StablecoinDepeg"
 curl -s "$API/sandbox/oracle/rejections?providerId=G..."
 ```
+
+A single provider's reading stays `awaiting_corroboration` until
+`ORACLE_SANDBOX_MIN_PROVIDERS` distinct providers (3 by default) have
+reported. To see a decision on your own, register and submit from that many
+keys.
 
 `POST /readings` always answers `202` with a trace:
 
