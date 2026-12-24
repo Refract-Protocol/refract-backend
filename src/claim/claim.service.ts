@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from "@nestjs/common";
+import { ClaimRepository } from "./claim.repository";
 import { ConsensusDecision } from "../oracle/consensus/consensus-decision";
 import { ConsensusService } from "../oracle/consensus/consensus.service";
 import { TRIGGER_SPECS } from "../oracle/consensus/trigger-specs";
@@ -111,7 +112,10 @@ export class ClaimService {
     reconciliationService?: ReconciliationService,
     // Optional so existing wiring/tests without the consensus layer keep
     // today's behaviour: no gate, settle directly.
-    @Optional() private readonly claimHoldService?: ClaimHoldService
+    @Optional() private readonly claimHoldService?: ClaimHoldService,
+    // Source of truth for processed-claim counts and payout totals. Optional so
+    // wiring/tests without a database fall back to the in-process counters.
+    @Optional() private readonly claimRepository?: ClaimRepository
   ) {
     if (oracleEventRepositoryOrReconciliation && "record" in oracleEventRepositoryOrReconciliation) {
       this.oracleEventRepository = oracleEventRepositoryOrReconciliation as OracleEventRepository;
@@ -465,11 +469,19 @@ export class ClaimService {
     return [...this.deadLetterClaims];
   }
 
-  getStats() {
+  /**
+   * Claim statistics. Processed-claim count and payout total come from a single
+   * SQL aggregate (`ClaimRepository.getClaimStats`) so the cost does not grow
+   * with the claims table; no claim rows are loaded into memory.
+   */
+  async getStats() {
+    const { processedClaims, totalPayout } = this.claimRepository
+      ? await this.claimRepository.getClaimStats()
+      : { processedClaims: this.processedCount, totalPayout: this.payoutTotal.toString() };
     return {
       activePolicies: this.policyService.listActive().length,
-      processedClaims: this.processedCount,
-      totalPayout: this.payoutTotal.toString(),
+      processedClaims,
+      totalPayout,
       settlementConfigured: this.claimSettlementService.isConfigured(),
       deadLetterClaims: this.deadLetterClaims.length,
       settlementRetries: [...this.failureCounts.values()].reduce((sum, value) => sum + value, 0),

@@ -31,8 +31,8 @@ export class ClaimController {
   @Get("stats")
   @ApiOperation({ summary: "Aggregate claim statistics" })
   @ApiOkResponse({ description: "Aggregate claim statistics", type: ClaimStatsResponseDto })
-  getStats(): ClaimStatsResponseDto {
-    return plainToInstance(ClaimStatsResponseDto, this.claimService.getStats(), {
+  async getStats(): Promise<ClaimStatsResponseDto> {
+    return plainToInstance(ClaimStatsResponseDto, await this.claimService.getStats(), {
       excludeExtraneousValues: true,
     });
   }
@@ -45,10 +45,10 @@ export class ClaimController {
   @Get("stats/ops")
   @ApiOperation({ summary: "Ops-only claim statistics" })
   @ApiOkResponse({ description: "Ops-only claim statistics", type: ClaimStatsOpsResponseDto })
-  getOpsStats(): ClaimStatsOpsResponseDto {
+  async getOpsStats(): Promise<ClaimStatsOpsResponseDto> {
     return plainToInstance(
       ClaimStatsOpsResponseDto,
-      this.claimService.getStats(),
+      await this.claimService.getStats(),
       { excludeExtraneousValues: true },
     );
   }
