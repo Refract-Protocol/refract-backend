@@ -49,6 +49,8 @@ export class HealthService {
       evidenceStoreWritable: boolean;
       publisherConfigured: boolean;
     };
+    /** Per-dependency results keyed by dependency name. */
+    dependencyChecks: Record<string, DependencyCheck>;
     trustMode: string;
     feeds: ReturnType<OracleTrustService["readiness"]>["feeds"];
     dependencies: { postgres: boolean; redis: boolean };
@@ -65,6 +67,21 @@ this.checkDatabase(),
       quorumSatisfiable: feedReadiness?.quorumSatisfiable ?? false,
       ...infrastructure.checks,
     };
+    const dependencyChecks: Record<string, DependencyCheck> = {
+      postgres: toDependencyCheck(postgres, "Postgres is unavailable"),
+      redis: toDependencyCheck(redis, "Redis ping failed"),
+      rpc: toDependencyCheck(infrastructure.checks.rpcHealthy, infrastructure.errors.rpc),
+      evidenceStore: toDependencyCheck(
+        infrastructure.checks.evidenceStoreWritable,
+        infrastructure.errors.evidenceStore,
+      ),
+      publisher: toDependencyCheck(
+        infrastructure.checks.publisherConfigured,
+        "Publisher is not configured",
+      ),
+      sources: toDependencyCheck(checks.sourcesReachable, "Oracle sources are unreachable"),
+      quorum: toDependencyCheck(checks.quorumSatisfiable, "Oracle quorum is not satisfiable"),
+    };
     const dependenciesOk = Object.values(checks).every(Boolean) && postgres && redis;
     const paused = this.controls?.listFeeds().filter((feed) => feed.pause?.paused) ?? [];
     const reason =
@@ -77,6 +94,7 @@ this.checkDatabase(),
       status: ready ? "ready" : dependenciesOk ? "degraded" : "not_ready",
       reason,
       checks,
+      dependencyChecks,
       trustMode: feedReadiness?.trustMode ?? "strict",
       feeds: feedReadiness?.feeds ?? [],
       dependencies: { postgres, redis },
@@ -90,18 +108,22 @@ this.checkDatabase(),
       evidenceStoreWritable: boolean;
       publisherConfigured: boolean;
     };
+    errors: { rpc?: string; evidenceStore?: string };
   }> {
     const feedReadiness = this.oracleTrust?.readiness();
-    const [rpcHealthy, evidenceStoreWritable] = await Promise.all([
+    const [rpcResult, evidenceStoreResult] = await Promise.all([
       this.checkRpc(),
       this.checkEvidenceStore(forceRefresh),
     ]);
     const checks = {
-      rpcHealthy,
-      evidenceStoreWritable,
+      rpcHealthy: rpcResult.ok,
+      evidenceStoreWritable: evidenceStoreResult.ok,
       publisherConfigured: feedReadiness?.publisherConfigured ?? false,
     };
-    return { ready: Object.values(checks).every(Boolean), checks };
+    const errors: { rpc?: string; evidenceStore?: string } = {};
+    if (!rpcResult.ok) errors.rpc = rpcResult.error;
+    if (!evidenceStoreResult.ok) errors.evidenceStore = evidenceStoreResult.error;
+    return { ready: Object.values(checks).every(Boolean), checks, errors };
   }
 
   async getDetail(): Promise<Record<string, unknown>> {
@@ -149,7 +171,7 @@ this.checkDatabase(),
     }
   }
 
-  /**
+/**
    * Caches a successful database availability check for a short window so
    * frequent liveness/readiness probes do not hit the database every time.
    * Failures are never cached, so the next probe re-checks immediately.
@@ -185,25 +207,29 @@ this.checkDatabase(),
     return probe;
   }
 
-  private async checkRpc(): Promise<boolean> {
-    if (!this.rpcService) return false;
+  private async checkRpc(): Promise<{ ok: boolean; error?: string }> {
+    if (!this.rpcService) return { ok: false, error: "Soroban RPC service is not configured" };
     try {
       await withTimeout(this.rpcService.server.getHealth(), 3_000, "Soroban RPC health probe timed out");
-      return true;
+      return { ok: true };
     } catch (error) {
       this.logger.warn(`Soroban RPC readiness probe failed: ${errorMessage(error)}`);
-      return false;
+      return { ok: false, error: errorMessage(error) };
     }
   }
 
-  private async getPostgresAvailability(forceRefresh = false): Promise<boolean> {
+private async getPostgresAvailability(forceRefresh = false): Promise<boolean> {
     const db = this.database ?? this.dbService;
     if (!db) return false;
     return this.runCachedDbProbe(forceRefresh, () => Promise.resolve(db.isAvailable()));
   }
 
-  private async checkEvidenceStore(forceRefresh = false): Promise<boolean> {
-    if (!this.dbService?.isAvailable()) return false;
+  private async checkEvidenceStore(
+    forceRefresh = false,
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.dbService?.isAvailable()) {
+      return { ok: false, error: "Database is unavailable" };
+    }
     return this.runCachedDbProbe(forceRefresh, async () => {
       try {
         await this.dbService!.withClient(async (client) => {
@@ -224,7 +250,7 @@ this.checkDatabase(),
         this.logger.warn(`Oracle evidence store readiness probe failed: ${errorMessage(error)}`);
         return false;
       }
-    });
+    }).then((ok) => (ok ? { ok: true } : { ok: false, error: "Evidence store probe failed" }));
   }
 
   /**
@@ -261,9 +287,19 @@ this.checkDatabase(),
           this.dbProbeInFlight = null;
         }
       });
-    this.dbProbeInFlight = inFlight;
+this.dbProbeInFlight = inFlight;
     return inFlight;
   }
+  }
+}
+
+export interface DependencyCheck {
+  status: "ok" | "error";
+  error?: string;
+}
+
+function toDependencyCheck(ok: boolean, fallbackError: string): DependencyCheck {
+  return ok ? { status: "ok" } : { status: "error", error: fallbackError };
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

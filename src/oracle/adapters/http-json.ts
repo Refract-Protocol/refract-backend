@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { Agent as HttpAgent } from "http";
 import { Agent as HttpsAgent } from "https";
 import axios, { AxiosInstance } from "axios";
+import { getCorrelationId } from "../../common/correlation-id.middleware";
 import { ObservationEvidence } from "./source-adapter";
 
 const EXCERPT_CHARS = 512;
@@ -76,6 +77,11 @@ export async function getJsonWithEvidence<T>(
   http: AxiosInstance = sharedHttpClient,
   provider?: string,
 ): Promise<JsonResponse<T>> {
+  const correlationId = getCorrelationId();
+  const headers: Record<string, string> = {};
+  if (correlationId) {
+    headers["x-correlation-id"] = correlationId;
+  }
   const res = await http
     .get<string>(url, {
       params: params ? { ...params } : undefined,
@@ -83,6 +89,7 @@ export async function getJsonWithEvidence<T>(
       responseType: "text",
       transformResponse: (body: unknown) => body,
       validateStatus: () => true,
+      ...(correlationId ? { headers } : {}),
     })
     .catch((err: unknown) => {
       throw classifyTransportError(err);

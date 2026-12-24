@@ -54,7 +54,13 @@ Failures are thrown as `HttpJsonError` (not `ProviderHttpError`):
   `status` and `bodyExcerpt` set.
 - `retryable` getter: `true` for `timeout`, `network`, or `status >= 500`.
 - Invalid JSON still throws a `SyntaxError` (not an `HttpJsonError`).
-=======
+
+### Correlation ID forwarding
+
+- When an inbound request has a correlation ID (set by
+  `src/common/correlation-id.middleware.ts`), it is read from the active request context and
+  sent on the outbound provider request as the `x-correlation-id` header. If no correlation ID
+  is active (e.g. background jobs or unit tests), the header is omitted entirely.
 
 ## ProviderHttpClient (httpClient.ts)
 

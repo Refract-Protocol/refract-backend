@@ -48,7 +48,10 @@ export class HealthController {
     const forceRefresh = refresh === "true" || refresh === "1";
     const result = await this.healthService.getReadiness({ forceRefresh });
     res.status(result.ready ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE);
-    return respond(req, res, result);
+    return respond(req, res, {
+      ...result,
+      checks: result.checks ?? {},
+    });
   }
 
   /**

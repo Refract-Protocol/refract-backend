@@ -117,6 +117,9 @@ export class OracleScheduler implements OnModuleInit, OnModuleDestroy {
       this.consecutiveFailures = 0;
     } catch (error) {
       outcome = "failure";
+      if (tickOutcome === "success") {
+        tickOutcome = "failure";
+      }
       this.consecutiveFailures++;
       this.logger.error(
         `Oracle refresh failed (consecutive failures: ${this.consecutiveFailures})`,

@@ -191,7 +191,11 @@ export class LeaderElector implements OnModuleInit, OnApplicationShutdown {
 
   private handleRedisError(error: unknown): void {
     const message = (error as Error).message;
-    if (this.fencingToken !== null) {
+    const heldLeadership = this.fencingToken !== null;
+    this.logger.warn(
+      `Oracle leader election failure: ${message} (instance=${this.instanceId}, leadershipHeld=${heldLeadership})`,
+    );
+    if (heldLeadership) {
       this.stepDown(`Redis unavailable: ${message}`);
     }
     this.alerting.emit('critical', 'Oracle leader election Redis failure', message, {
