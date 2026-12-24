@@ -6,6 +6,7 @@ import { decodeSorobanError } from "../common/soroban-error";
 import { AppConfig } from "../config/configuration";
 import { pollForConfirmation } from "../stellar/soroban-confirmation.util";
 import { ClaimSettlementReadError } from "./claim-settlement.repository";
+import { acquireSettlementLock } from "./concurrency.util";
 
 export interface SettlementResult {
   settled: boolean;
@@ -62,6 +63,24 @@ export class ClaimSettlementService {
   }
 
   async settleClaim(policyId: string): Promise<SettlementResult> {
+    const lock = await acquireSettlementLock(policyId);
+    if (!lock.acquired) {
+      this.logger.warn(`Settlement lock acquisition timed out for policy ${policyId}; aborting settlement`);
+      return {
+        settled: false,
+        code: "SETTLEMENT_LOCK_TIMEOUT",
+        error: "Could not acquire settlement lock. Please retry later.",
+      };
+    }
+
+    try {
+      return await this.settleClaimLocked(policyId);
+    } finally {
+      await lock.release();
+    }
+  }
+
+  private async settleClaimLocked(policyId: string): Promise<SettlementResult> {
     if (!this.poolContractId || !(this.relayerSecret || this.relayerSecretId)) {
       return {
         settled: false,

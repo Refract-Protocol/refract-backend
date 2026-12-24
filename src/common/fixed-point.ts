@@ -73,8 +73,26 @@ export function mulDivRoundUp(amount: bigint, numerator: bigint, denominator: bi
  * Formats a 1e7 fixed-point value as a decimal string with `decimals`
  * places (default 7), truncating any further precision. No floats are
  * involved at any point.
+ *
+ * Rejects non-finite numbers (NaN, Infinity, -Infinity) and non-BigInt
+ * inputs with a typed `ValidationError`.
  */
 export function formatFixed(value: bigint, decimals = FIXED_POINT_DECIMALS): string {
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw new ValidationError(`formatFixed: non-finite value "${String(value)}"`, {
+      value: String(value),
+    });
+  }
+  if (typeof value !== "bigint") {
+    throw new ValidationError(`formatFixed: expected bigint, got ${typeof value}`, {
+      value: String(value),
+    });
+  }
+  if (!Number.isInteger(decimals) || decimals < 0) {
+    throw new ValidationError(`formatFixed: invalid decimals "${String(decimals)}"`, {
+      decimals: String(decimals),
+    });
+  }
   const negative = value < 0n;
   const abs = negative ? -value : value;
   const whole = abs / FIXED_POINT_ONE;
@@ -89,11 +107,26 @@ export function formatFixed(value: bigint, decimals = FIXED_POINT_DECIMALS): str
  * Parses a decimal string (e.g. "123.4567891") into a 1e7 fixed-point
  * BigInt, truncating beyond 7 decimal places.
  *
- * Rejects malformed input, non-finite values (NaN, Infinity, -Infinity)
- * and negative amounts with a typed `ValidationError`.
+ * Rejects malformed input, non-finite values (NaN, Infinity, -Infinity),
+ * empty strings and negative amounts with a typed `ValidationError`.
  */
 export function parseFixed(value: string): bigint {
-  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw new ValidationError(`parseFixed: non-finite value "${String(value)}"`, {
+      value: String(value),
+    });
+  }
+  if (typeof value !== "string") {
+    throw new ValidationError(`parseFixed: expected decimal string, got ${typeof value}`, {
+      value: String(value),
+    });
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new ValidationError(`parseFixed: empty decimal string`, {
+      value: String(value),
+    });
+  }
   if (!/^\d+(\.\d+)?$/.test(trimmed)) {
     throw new ValidationError(`parseFixed: invalid decimal string "${String(value)}"`, {
       value: String(value),
@@ -110,6 +143,21 @@ export function parseFixed(value: string): bigint {
  * premiumRate field without ever touching a float.
  */
 export function formatPercent(value: bigint, decimals = 4): string {
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw new ValidationError(`formatPercent: non-finite value "${String(value)}"`, {
+      value: String(value),
+    });
+  }
+  if (typeof value !== "bigint") {
+    throw new ValidationError(`formatPercent: expected bigint, got ${typeof value}`, {
+      value: String(value),
+    });
+  }
+  if (!Number.isInteger(decimals) || decimals < 0) {
+    throw new ValidationError(`formatPercent: invalid decimals "${String(decimals)}"`, {
+      decimals: String(decimals),
+    });
+  }
   const scaled = value * 100n;
   const whole = scaled / FIXED_POINT_ONE;
   const fraction = scaled % FIXED_POINT_ONE;
