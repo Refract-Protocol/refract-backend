@@ -7,6 +7,7 @@ import {
   ClaimStatsOpsResponseDto,
   ClaimStatsResponseDto,
 } from "./dto/claim-stats.response";
+import { ListClaimsDto } from "./dto/list-claims.dto";
 
 /**
  * A policy settles at most once (it is deactivated on payout), so
@@ -63,5 +64,11 @@ export class ClaimController {
   async getRecent(@Query() query: PageQueryDto) {
     const page = paginateDesc(this.claimService.getRecentSettlements(Infinity), claimKey, query, 10);
     return { claims: page.items, nextCursor: page.nextCursor };
+  }
+
+  /** Claim list with an optional, validated `status` filter. */
+  @Get()
+  async list(@Query() query: ListClaimsDto) {
+    return { claims: this.claimService.listClaims(query.status) };
   }
 }
