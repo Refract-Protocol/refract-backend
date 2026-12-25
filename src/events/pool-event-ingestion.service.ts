@@ -8,6 +8,8 @@ import { SorobanRpcClient } from "../stellar/soroban-rpc.client";
 
 const POLL_INTERVAL_MS = 10_000;
 const EVENT_PAGE_SIZE = 100;
+/** Most rows written by one INSERT; bounds statement size and bind parameters. */
+export const EVENT_INSERT_BATCH_SIZE = 100;
 
 type PoolEventType = "POLICY_PURCHASED" | "CAPITAL_PROVIDED" | "CAPITAL_WITHDRAWN" | "CLAIM_SETTLED";
 
@@ -25,6 +27,14 @@ export interface NormalizedPoolEvent {
   secondaryAmount: string | null;
   expiresAt: string | null;
   payload: string;
+}
+
+/**
+ * Resume position of an event. RPC servers and SDKs that dropped `pagingToken`
+ * carry the same value in `id`.
+ */
+function eventCursor(event: { id: string; pagingToken?: string }): string {
+  return event.pagingToken ?? event.id;
 }
 
 function stringValue(value: unknown, field: string): string {
@@ -51,7 +61,7 @@ export function normalizePoolEvent(event: {
   ledger: number;
   txHash: string;
   ledgerClosedAt: string;
-  pagingToken: string;
+  pagingToken?: string;
 }): NormalizedPoolEvent | null {
   if (!event.contractId || event.topic.length === 0) return null;
 
@@ -101,7 +111,7 @@ export function normalizePoolEvent(event: {
 
   return {
     eventId: event.id,
-    cursor: event.pagingToken,
+    cursor: eventCursor(event),
     contractId: event.contractId.toString(),
     eventType,
     ledger: event.ledger,
@@ -187,13 +197,15 @@ export class PoolEventIngestionService implements OnModuleDestroy {
         "events"
       );
 
-      for (const event of response.events) {
-        const normalized = normalizePoolEvent(event);
-        if (normalized) await this.insertEvent(client, normalized);
+      const normalizedEvents = response.events
+        .map((event) => normalizePoolEvent(event))
+        .filter((event): event is NormalizedPoolEvent => event !== null);
+      for (let i = 0; i < normalizedEvents.length; i += EVENT_INSERT_BATCH_SIZE) {
+        await this.insertEvents(client, normalizedEvents.slice(i, i + EVENT_INSERT_BATCH_SIZE));
       }
 
       const isFullPage = response.events.length === EVENT_PAGE_SIZE;
-      const nextCursor = isFullPage ? response.events[response.events.length - 1].pagingToken : null;
+      const nextCursor = isFullPage ? eventCursor(response.events[response.events.length - 1]) : null;
       const nextStartLedger = isFullPage ? Number(checkpoint.next_start_ledger) : response.latestLedger + 1;
       await client.query(
         `UPDATE soroban_event_cursors
@@ -224,15 +236,11 @@ export class PoolEventIngestionService implements OnModuleDestroy {
       : { startLedger: Number(checkpoint.next_start_ledger) };
   }
 
-  private async insertEvent(client: PoolClient, event: NormalizedPoolEvent): Promise<void> {
-    await client.query(
-      `INSERT INTO soroban_pool_events (
-         event_id, cursor, contract_id, event_type, ledger, tx_hash, ledger_closed_at,
-         holder, on_chain_policy_id, amount, secondary_amount, expires_at, payload
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
-       ON CONFLICT (contract_id, event_id) DO NOTHING`,
-      [
+  /** Inserts events in ledger order with one statement, ignoring any already stored. */
+  private async insertEvents(client: PoolClient, events: NormalizedPoolEvent[]): Promise<void> {
+    const values: unknown[] = [];
+    const rows = events.map((event) => {
+      const columns = [
         event.eventId,
         event.cursor,
         event.contractId,
@@ -246,7 +254,20 @@ export class PoolEventIngestionService implements OnModuleDestroy {
         event.secondaryAmount,
         event.expiresAt,
         event.payload,
-      ]
+      ];
+      const placeholders = columns.map((_column, index) => `$${values.length + index + 1}`);
+      values.push(...columns);
+      return `(${placeholders.join(", ")}::jsonb)`;
+    });
+
+    await client.query(
+      `INSERT INTO soroban_pool_events (
+         event_id, cursor, contract_id, event_type, ledger, tx_hash, ledger_closed_at,
+         holder, on_chain_policy_id, amount, secondary_amount, expires_at, payload
+       )
+       VALUES ${rows.join(", ")}
+       ON CONFLICT (contract_id, event_id) DO NOTHING`,
+      values
     );
   }
 }
