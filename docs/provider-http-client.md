@@ -29,6 +29,9 @@ const { data, evidence } = await getJsonWithEvidence<T>(url, params, timeoutMs, 
 ```
 
 - Sends one GET through axios with `timeout: timeoutMs`. Adapters pass `ctx.timeoutMs`.
+- Uses one process-wide keep-alive agent pair (HTTP and HTTPS) unless the caller passes its own
+  axios instance, so consecutive ticks reuse connections. `destroyHttpJsonAgents()` closes the
+  pooled sockets on shutdown.
 - Attaches the `x-correlation-id` header from the current request context, or a freshly
   generated ID when no context is present.
 - Resolves only for 2xx responses. Any other status rejects with axios's own error.

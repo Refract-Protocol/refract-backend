@@ -1,28 +1,29 @@
 import { createHash } from "crypto";
 import { Agent as HttpAgent } from "http";
 import { Agent as HttpsAgent } from "https";
-import axios, { AxiosInstance } from "axios";
+import axios, { AxiosInstance, isAxiosError } from "axios";
 import { CORRELATION_ID_HEADER, getOrCreateCorrelationId } from "../../common/correlation-id.middleware";
 import { ObservationEvidence } from "./source-adapter";
-import http from 'node:http';
-import https from 'node:https';
 
-const sharedHttpAgent = new http.Agent({ keepAlive: true });
-const sharedHttpsAgent = new https.Agent({ keepAlive: true });
+const EXCERPT_CHARS = 512;
 
-export interface HttpJsonRequestOptions {
-  method?: string;
-  headers?: Record<string, string>;
-  timeoutMs?: number;
-  retries?: number;
-  retryDelayMs?: number;
-  agent?: http.Agent | https.Agent;
+// Created once per process so provider requests reuse TCP connections
+// instead of each call negotiating a fresh socket. Destroyed on shutdown
+// via destroyHttpJsonAgents().
+const httpAgent = new HttpAgent({ keepAlive: true });
+const httpsAgent = new HttpsAgent({ keepAlive: true });
+
+const sharedHttpClient: AxiosInstance = axios.create({ httpAgent, httpsAgent });
+
+/** Closes the pooled keep-alive sockets on process shutdown. */
+export function destroyHttpJsonAgents(): void {
+  httpAgent.destroy();
+  httpsAgent.destroy();
 }
 
-export interface HttpJsonResponse<T = unknown> {
-  status: number;
+export interface JsonResponse<T> {
   data: T;
-  headers: Record<string, string | string[] | undefined>;
+  evidence: ObservationEvidence;
 }
 
 /** Failure kinds the source registry can distinguish for retry decisions. */
@@ -56,46 +57,15 @@ export class HttpJsonError extends Error {
   }
 }
 
-function getAgent(url: URL, override?: http.Agent | https.Agent): http.Agent | https.Agent {
-  if (override) {
-    return override;
+function classifyTransportError(err: unknown): HttpJsonError {
+  const code = isAxiosError(err) ? err.code : undefined;
+  const message = err instanceof Error ? err.message : String(err);
+  if (code === "ECONNABORTED" || code === "ETIMEDOUT") {
+    return new HttpJsonError("timeout", `request timed out: ${message}`, undefined, undefined, err);
   }
-  return url.protocol === 'https:' ? sharedHttpsAgent : sharedHttpAgent;
+  return new HttpJsonError("network", `request failed: ${message}`, undefined, undefined, err);
 }
 
-function requestOnce<T>(
-  url: URL,
-  options: HttpJsonRequestOptions,
-): Promise<HttpJsonResponse<T>> {
-  return new Promise((resolve, reject) => {
-    const transport = url.protocol === 'https:' ? https : http;
-    const req = transport.request(
-      url,
-      {
-        method: options.method ?? 'GET',
-        headers: options.headers,
-        agent: getAgent(url, options.agent),
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => {
-          const body = Buffer.concat(chunks).toString('utf8');
-          let data: unknown = body;
-          if (body.length > 0) {
-            try {
-              data = JSON.parse(body);
-            } catch {
-              data = body;
-            }
-          }
-          resolve({
-            status: res.statusCode ?? 0,
-            data: data as T,
-            headers: res.headers,
-          });
-        });
-      },
 /**
  * Shared GET-JSON helper for adapters. Reads the body as text so the exact
  * bytes can be hashed for the evidence trail before parsing.
@@ -127,41 +97,15 @@ export async function getJsonWithEvidence<T>(
       res.status,
       body.slice(0, EXCERPT_CHARS),
     );
-
-    if (options.timeoutMs !== undefined) {
-      req.setTimeout(options.timeoutMs, () => {
-        req.destroy(new Error(`Request timed out after ${options.timeoutMs}ms`));
-      });
-    }
-
-    req.on('error', reject);
-    req.end();
-  });
-}
-
-export async function fetchJson<T = unknown>(
-  url: string,
-  options: HttpJsonRequestOptions = {},
-): Promise<HttpJsonResponse<T>> {
-  const parsedUrl = new URL(url);
-  const retries = options.retries ?? 0;
-  const retryDelayMs = options.retryDelayMs ?? 0;
-
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    try {
-      return await requestOnce<T>(parsedUrl, options);
-    } catch (error) {
-      lastError = error;
-      if (attempt < retries && retryDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-      }
-    }
   }
-
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
-export function getSharedHttpAgent(url: string): http.Agent | https.Agent {
-  return getAgent(new URL(url));
+  const fullUrl = http.getUri({ url, params });
+  const evidence: ObservationEvidence = {
+    url: fullUrl,
+    status: res.status,
+    bodySha256: createHash("sha256").update(body).digest("hex"),
+    bytes: Buffer.byteLength(body),
+    excerpt: body.slice(0, EXCERPT_CHARS),
+    capturedAt: Date.now(),
+  };
+  return { data: JSON.parse(body) as T, evidence };
 }
