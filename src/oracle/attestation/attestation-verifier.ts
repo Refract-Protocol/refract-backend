@@ -44,6 +44,12 @@ export interface AttestationSubmission {
   teeType: TeeType;
   /** Base64 (or hex) encoded hardware quote. */
   quote: string;
+  /**
+   * Provider signature accompanying the attestation. Required: a submission
+   * without one is rejected as `missing-signature`. Only its presence is checked
+   * here; the cryptographic check is on the quote (see TeeVerifier.verifySignature).
+   */
+  signature: string;
   /** Nonce bound to the request; must match the expected request nonce. */
   nonce: string;
   /** Hash of the canonicalized reading, as claimed by the provider. */
@@ -69,6 +75,7 @@ export interface AttestationVerificationContext {
 /** Specific failure reasons. Each maps to a distinct piece of evidence. */
 export type AttestationFailureReason =
   | 'missing-quote'
+  | 'missing-signature'
   | 'unsupported-tee-type'
   | 'malformed-quote'
   | 'oversized-quote'
@@ -269,6 +276,15 @@ export async function verifyAttestation(
     return failure(
       'missing-quote',
       'attestation claims a TEE type but supplies no quote',
+      policyVersion,
+      { teeType },
+    );
+  }
+
+  if (typeof submission.signature !== 'string' || submission.signature.trim().length === 0) {
+    return failure(
+      'missing-signature',
+      'attestation field "signature" is missing, empty, or not a string',
       policyVersion,
       { teeType },
     );
