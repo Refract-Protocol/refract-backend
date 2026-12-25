@@ -8,10 +8,18 @@ if (!tokenPath || !publicKeyBase64Url) {
   process.exit(2);
 }
 
+function fail(reason, detail) {
+  console.error(`Attestation verification failed (${reason}): ${detail}`);
+  process.exit(1);
+}
+
 const { attestation } = JSON.parse(await readFile(tokenPath, "utf8"));
 const [version, encodedPayload, encodedSignature, extra] = String(attestation).split(".");
-if (version !== "oa1" || !encodedPayload || !encodedSignature || extra !== undefined) {
-  throw new Error("Invalid compact oracle attestation format");
+if (version !== "oa1" || !encodedPayload || extra !== undefined) {
+  fail("malformed-attestation", "expected a compact token of the form oa1.<payload>.<signature>");
+}
+if (!encodedSignature?.trim()) {
+  fail("missing-signature", "the signature segment of the attestation is missing or empty");
 }
 
 const publicBytes = Buffer.from(publicKeyBase64Url, "base64url");
@@ -19,7 +27,7 @@ if (publicBytes.length !== 32) throw new Error("The Ed25519 public key must deco
 const keyId = createHash("sha256").update(publicKeyBase64Url).digest("hex").slice(0, 16);
 const payload = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8"));
 if (payload.version !== 1 || payload.keyId !== keyId) {
-  throw new Error("Attestation key ID does not match the supplied verification key");
+  fail("key-mismatch", "attestation version or key ID does not match the supplied verification key");
 }
 
 const key = createPublicKey({
@@ -28,6 +36,6 @@ const key = createPublicKey({
   type: "spki",
 });
 if (!verify(null, Buffer.from(encodedPayload), key, Buffer.from(encodedSignature, "base64url"))) {
-  throw new Error("Oracle attestation signature is invalid");
+  fail("invalid-signature", "the signature does not match the payload and verification key");
 }
 console.log(JSON.stringify({ verified: true, payload }, null, 2));
