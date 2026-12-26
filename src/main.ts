@@ -67,9 +67,8 @@ async function bootstrap(): Promise<void> {
   // requests, and invokes onApplicationShutdown on all providers so
   // schedulers finish their current run and pools close cleanly.
   installGracefulShutdown(async () => {
+    // Also releases the shared oracle keep-alive sockets (AppModule.onApplicationShutdown).
     await app.close();
-    // Release the shared oracle keep-alive sockets.
-    closeHttpAgents();
   }, logger);
 }
 

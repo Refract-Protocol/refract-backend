@@ -17,6 +17,7 @@ import {
 const uuidv4 = randomUUID;
 import { AppConfig } from "../config/configuration";
 import { MetricsService } from "../metrics/metrics.service";
+import { ActivePolicyIndex } from "./active-policy-index";
 import { BuyPolicyDto } from "./dto/buy-policy.dto";
 import { OracleTrustService } from "../oracle/oracle-trust.service";
 
@@ -147,6 +148,8 @@ export class PolicyService {
   // In-memory store — only confirmed on-chain policies are exposed to claim
   // scans and lookups.
   private readonly policies = new Map<string, StoredPolicy>();
+  // Only policies still marked active, so scans never visit settled ones.
+  private readonly activePolicies = new ActivePolicyIndex<StoredPolicy>();
   private readonly pendingBuys = new Map<string, StoredPolicy>();
 
   private readonly server: rpc.Server;
@@ -299,12 +302,12 @@ export class PolicyService {
 
   listActive(): StoredPolicy[] {
     const now = Math.floor(Date.now() / 1000);
-    return [...this.policies.values()].filter((p) => p.isActive && p.expiresAt > now);
+    return this.activePolicies.expiringAfter(now);
   }
 
   getExpiredActive(): StoredPolicy[] {
     const now = Math.floor(Date.now() / 1000);
-    return [...this.policies.values()].filter((policy) => policy.isActive && policy.expiresAt <= now);
+    return this.activePolicies.expiredBy(now);
   }
 
   /** Marks a policy inactive after a claim has been paid out. */
@@ -313,6 +316,7 @@ export class PolicyService {
     if (policy) {
       policy.isActive = false;
       this.policies.set(id, policy);
+      this.activePolicies.remove(policy);
     }
   }
 
@@ -353,6 +357,7 @@ export class PolicyService {
 
     const policy = { ...pending, id: policyId, isActive: true };
     this.policies.set(policyId, policy);
+    this.activePolicies.add(policy);
     return { onChainPolicyId: policyId };
   }
 

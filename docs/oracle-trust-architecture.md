@@ -42,8 +42,12 @@ made through the relayer. This document states what each hop trusts.
         │      └─► OraclePublisherService ──► RefractOracle.update_reading (on-chain)
         │
         └──► ClaimService.processTriggered (src/claim/claim.service.ts)
+               ├─ anomaly check ──► on a trip: open circuit breaker, skip policy
+               ├─ consensus decision and settlement authorization
                ├─ staleness check (1800 s limit)
                ├─ threshold comparison per coverage type
+               ├─ operator pause check (global or per coverage type)
+               ├─ circuit-breaker check (see the key mismatch in §2.2)
                ├─ ClaimSettlementService.settleClaim ──► pool.process_claim (on-chain)
                └─ deactivate policy only after settlement confirms
      ClaimScheduler (@Cron EVERY_MINUTE) drives settleClaims()
@@ -60,8 +64,46 @@ made through the relayer. This document states what each hop trusts.
 | 4 | Evidence write | `OracleEventRepository.record()` (`src/oracle/oracle-event.repository.ts`) | `coverage_type` is mapped to the schema enum. Writes are fire-and-forget; errors are logged and not re-thrown. | Postgres accepts the row. | A failed write is not retried and is not visible except in logs. The source name is parsed back out of `reading.message` by `extractSource()`, so it is only as reliable as that message format. The trust engine pipeline (`002_oracle_trust_engine.sql`) writes to `oracle_readings` (after `oracle_sources` lookup), `oracle_decisions`, and `oracle_decision_readings` as separate pipeline stages after ingestion; these are not yet wired to the main service path (see §4). |
 | 5 | On-chain publish | `OraclePublisherService` (file not in snapshot) | Runs only when the relayer secret is configured. Degraded readings are never published (`OracleReading.degraded` contract). Cadence set by `ORACLE_PUBLISH_MODE` (`on_change` or `every_poll`) and `ORACLE_PUBLISH_MIN_INTERVAL_MS`. | The relayer key and the `REFRACT_ORACLE_CONTRACT_ID` contract. | The contract is the only consumer of the published value; there is no backend cross-check of the value before it is published. |
 | 6 | Claim evaluation | `ClaimService.processTriggered()` (`src/claim/claim.service.ts`) | Active policies only. Readings older than 1800 s are non-triggering. `FlightDelay` triggers when `value > threshold`; the other four coverages trigger when `value < threshold`. Each evaluated reading is persisted through hop 4. | The reading from hop 1. A single source decides. | No corroboration (**PLANNED**). A single bad value can trigger a payout for every matching active policy. |
+| 6a | Anomaly trip | `AnomalyDetector.evaluate()` (`src/oracle/anomaly.ts`) → `CircuitBreaker.open()` (`src/oracle/circuitBreaker.ts`) | Runs on each policy's reading before the consensus decision. A trip opens the breaker in `oracle_circuit_breakers`, stores the reason and reading, and skips the policy. An evaluation error counts as a trip. | The configured anomaly rules. | See §2.2. |
+| 6b | Operator pause | `OracleControlService.isPaused()` (`src/oracle/control.ts`) | Runs per triggered policy, before payout. A pause on `global` or on the coverage type skips settlement; the reading is still polled and logged. | `oracle_pause_state`, cached for up to 30 s. A failed database read fails the policy, so nothing is paid. | See §2.2. |
+| 6c | Breaker gate | `CircuitBreaker.isSettlementAllowed()`, called from `ClaimService.processPayout()` | Settlement needs state `closed`. `open`, `half_open` and an unreadable state all block. | `oracle_circuit_breakers`. A missing row means `closed`. | Looks up a different key from the one hop 6a writes, so a trip does not block later payouts. See §2.2. |
 | 7 | Settlement | `ClaimSettlementService` (file not in snapshot) → `pool.process_claim(policy_id: u64)` | Submission retries across scans; the policy is deactivated only after on-chain confirmation. Relayer sequences are serialised with PostgreSQL advisory locks. Each relayer transaction is written to `relayer_transaction_audit`. Failures are exposed via `/api/v1/claims/dead-letter` after three scans. | The relayer key (AWS Secrets Manager) and the pool contract, which is the authority for payout execution. | Payout limits and per-claim bounds are not in code (**PLANNED**). The `process_claim` signature is documented as unverified in the README, and startup checks it against the deployed spec. |
 | 8 | Post-hoc reconciliation | `ReconciliationService` (`src/claim/reconciliation.service.ts`) | Logs four drift classes every 15 minutes. After 12 failed settlements it logs `stuck-settlement`. | Nothing is corrected automatically. | Reconciliation findings do not block payouts. |
+
+### 2.2 Circuit-breaker and pause controls
+
+Order within a claim scan, per policy: anomaly check (6a), consensus decision,
+staleness and threshold (6), operator pause (6b), breaker gate (6c), settlement
+(7). The pause and breaker gates sit after consensus, immediately before
+payout. They do not gate the scheduled broadcast or on-chain publish (hops 3–5).
+
+| Control | State | Defined in |
+|---|---|---|
+| Circuit breaker | `oracle_circuit_breakers`: one row per coverage type, `closed`, `open` or `half_open`, with the trigger reason and readings. | [`004_oracle_circuit_breakers.sql`](../src/db/migrations/004_oracle_circuit_breakers.sql) |
+| Operator pause | `oracle_pause_state`: one row per scope (`global` or a coverage type). `oracle_pause_audit`: append-only log of each pause and resume with actor and reason. | [`004_oracle_pause_controls.sql`](../src/db/migrations/004_oracle_pause_controls.sql) |
+
+A breaker opens automatically. It closes only in two operator steps: `open` to
+`half_open` after a 30-minute cooldown, then `half_open` to `closed`.
+
+**Cross-feed consistency (not active).** `src/oracle/consistency/rules.ts`
+declares rules meant to run after consensus and before publication, and
+`shouldBlockPublication()` in `src/oracle/consistency/evaluate.ts` reports a
+violation of a `block` rule. Nothing calls them, both default rules are `warn`,
+and `evaluate.ts` does not compile against `rules.ts`. No reading is held by
+this stage today.
+
+**Gaps in this snapshot:**
+
+- Hop 6a opens the breaker under the coverage name (`StablecoinDepeg`), but hop
+  6c looks it up by numeric code (`0`). The lookup finds no row and reads as
+  `closed`.
+- `AnomalyDetector`, `CircuitBreaker` and `OracleControlService` are not
+  registered as providers in any module, and `consensus.service.ts` is empty,
+  so `ClaimService` cannot be constructed by the application yet.
+- No route calls `CircuitBreaker.halfOpen()`, `CircuitBreaker.close()` or
+  `OracleControlService.setPaused()`. The admin feed pause routes use
+  `OracleControlRegistry`, which is in memory and separate from
+  `oracle_pause_state`.
 
 ## 3. Source inventory
 
@@ -181,7 +223,8 @@ evidence needed for a dispute.
 | Admin-only routes | `@AdminOnly()` requires `X-API-Key: $ADMIN_API_KEY`. Fails closed with `503` if the key is unset. | Holder of the admin key | `AdminApiKeyGuard` (`src/common/admin-auth.ts`) |
 | Bearer ops token | `OpsAuthGuard` accepts `Authorization: Bearer $OPS_API_TOKEN`. Community keys (`COMMUNITY_API_KEYS`) are read-only on an allowlist. | Token holders | `src/common/guards/ops-auth.guard.ts` |
 | Relayer signing | Key read at runtime from AWS Secrets Manager (`ORACLE_RELAYER_SECRET_ID`). | Runtime IAM role | Not an operator action. |
-| Pause a feed or publishing | **Not implemented.** The only current lever is removing relayer configuration and restarting (see the runbook). | — | **PLANNED:** per-feed pause with audit. |
+| Pause payouts, globally or per coverage type | `OracleControlService.setPaused()` writes `oracle_pause_state` and an `oracle_pause_audit` row in one transaction (§2.2). | — | No route calls it yet. |
+| Pause publishing | **Not implemented.** The publisher does not consult any pause state. The only current lever is removing relayer configuration and restarting (see the runbook). | — | **PLANNED** |
 
 **Status of these routes in this snapshot:** declared in
 `ops-claim.controller.ts`, but the `ClaimService` methods they call are absent,
@@ -200,7 +243,7 @@ changes, and any change to the source inventory above.
 ## 7. Known gaps (summary)
 
 1. Single-source live feeds. No corroboration, quorum, or divergence check.
-2. No automatic circuit breaker. The trust engine schema (`002_oracle_trust_engine.sql`) now defines storage for corroboration, quorum, and source health, but application wiring into the main service path is still incomplete.
+2. The automatic circuit breaker does not yet stop payouts after a trip, because of the key mismatch and missing wiring in §2.2. The trust engine schema (`002_oracle_trust_engine.sql`) now defines storage for corroboration, quorum, and source health, but application wiring into the main service path is still incomplete.
 3. Evidence is best-effort, not tamper-evident, and subject to partition drop.
 4. The claim scanner's cron runs every minute (`@Cron(CronExpression.EVERY_MINUTE)`);
    the `scheduler.claim.interval_seconds` registry value does not change that cron.
