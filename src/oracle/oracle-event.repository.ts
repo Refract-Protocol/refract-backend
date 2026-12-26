@@ -56,6 +56,28 @@ export class OracleEventRepository {
     INSERT INTO oracle_events (coverage_type, value, source, severity, observed_at, payload_digest)
     SELECT $1::coverage_type, $2::numeric, $3::varchar, $4::varchar, $5::timestamptz, $6::char(64) FROM receipt`;
 
+  // Multi-row form of INSERT_SQL: one array parameter per column, so the SQL text
+  // and parameter count do not depend on batch size. DISTINCT ON keeps the first
+  // of any identical readings within the batch, as inserting them in turn would.
+  private static readonly INSERT_BATCH_SQL = `
+    WITH input AS (
+      SELECT * FROM unnest(
+        $1::text[], $2::numeric[], $3::text[], $4::text[], $5::timestamptz[], $6::text[]
+      ) WITH ORDINALITY AS t (coverage_type, value, source, severity, observed_at, payload_digest, ord)
+    ), receipt AS (
+      INSERT INTO oracle_reading_receipts (source, observed_at, payload_digest)
+      SELECT source, observed_at, payload_digest FROM input ORDER BY ord
+      ON CONFLICT DO NOTHING
+      RETURNING source, observed_at, payload_digest
+    )
+    INSERT INTO oracle_events (coverage_type, value, source, severity, observed_at, payload_digest)
+    SELECT DISTINCT ON (i.source, i.observed_at, i.payload_digest)
+           i.coverage_type::coverage_type, i.value, i.source, i.severity, i.observed_at, i.payload_digest
+      FROM input i
+      JOIN receipt r
+        ON r.source = i.source AND r.observed_at = i.observed_at AND r.payload_digest = i.payload_digest
+     ORDER BY i.source, i.observed_at, i.payload_digest, i.ord`;
+
   constructor(
     @Inject(PG_POOL) private readonly db: Pool,
     private readonly deadLetters: OracleDeadLetterRepository,
@@ -92,39 +114,42 @@ export class OracleEventRepository {
   }
 
   /**
-   * Batch-records multiple readings in a single transaction.
-   * Also fire-and-forget. If the transaction rolls back, every reading in
-   * the batch that passed validation is dead-lettered.
+   * Records multiple readings with a single multi-row insert, which is atomic
+   * on its own. Also fire-and-forget. Readings that fail admission are reported
+   * individually and left out of the insert; if the insert fails, every
+   * admitted reading is dead-lettered.
    */
   async recordBatch(readings: OracleReading[]): Promise<void> {
     if (readings.length === 0) return;
-    const client = await this.db.connect();
-    const valid: OracleReading[] = [];
+    const admitted: OracleReading[] = [];
+    const rows: InsertParams[] = [];
     try {
-      await client.query("BEGIN");
       for (const reading of readings) {
-        const coverageType = OracleEventRepository.COVERAGE_TYPE_MAP[reading.coverageType];
-        if (!coverageType) {
+        if (!OracleEventRepository.COVERAGE_TYPE_MAP[reading.coverageType]) {
           this.logger.warn(`Unknown coverageType "${reading.coverageType}" — dead-lettering oracle reading`);
           await this.deadLetters.enqueue([reading], "UnknownCoverageType", new Error(`Unknown coverageType "${reading.coverageType}"`));
           continue;
         }
         const params = this.admitForInsert(reading);
         if (!params) continue;
-        valid.push(reading);
-        await client.query(OracleEventRepository.INSERT_SQL, params);
+        admitted.push(reading);
+        rows.push(params);
       }
-      await client.query("COMMIT");
+      if (rows.length === 0) return;
+
+      const columns = rows[0].map((_, column) => rows.map((row) => row[column]));
+      const result = await this.db.query(OracleEventRepository.INSERT_BATCH_SQL, columns);
+      const replayed = rows.length - (result.rowCount ?? 0);
+      if (replayed > 0) {
+        this.logger.debug(`Discarded ${replayed} replayed oracle reading(s) from a batch of ${rows.length}`);
+      }
       await OracleStatusService.invalidate(this.cache);
     } catch (err) {
-      await client.query("ROLLBACK").catch(() => {});
       this.logger.error(
         "Failed to persist oracle event batch",
         err instanceof Error ? err.message : String(err)
       );
-      await this.deadLetters.enqueue(valid, err instanceof Error ? err.constructor.name : "UnknownError", err);
-    } finally {
-      client.release();
+      await this.deadLetters.enqueue(admitted, err instanceof Error ? err.constructor.name : "UnknownError", err);
     }
   }
 
@@ -144,7 +169,7 @@ export class OracleEventRepository {
       return undefined;
     }
 
-    const source = this.extractSource(reading.message);
+    const source = OracleEventRepository.extractSource(reading.message);
     const admission = this.admission.admit(source, reading.observedAt);
     if (!admission.accepted) {
       this.logger.warn(`Rejected oracle reading ${reading.coverageType} from ${source}: ${admission.reason}`);
